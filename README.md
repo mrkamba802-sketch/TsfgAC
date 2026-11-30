@@ -12,7 +12,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
-- NoWeb is alert-only; it does not teleport or damage a player.
+- NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 
 ## Dependencies
 
@@ -75,7 +75,7 @@ When enabled, NoFall uses a configurable correction sequence after a flag and ap
 
 ### NoWeb
 
-NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement packet outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. NoWeb currently sends staff alerts only.
+NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement event outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. A confirmed bypass is rolled back to the last safe position before the web. First-contact momentum has a wider allowance, ordinary movement inside webs is ignored, and queued NoWeb alerts are cleared when movement becomes legitimate again.
 
 ## Packet check architecture
 
