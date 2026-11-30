@@ -20,6 +20,7 @@ import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
+import org.bukkit.potion.PotionEffectType;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -357,7 +358,6 @@ public final class NoSlowCheck implements Listener {
                 state.flaggedThisUse = true;
                 state.violations++;
 
-                long now = System.nanoTime();
                 if (now - state.lastAlertNanos >= alertCooldownNanos) {
                     alerts.alert(player, checkName, state.violations);
                     state.lastAlertNanos = now;
