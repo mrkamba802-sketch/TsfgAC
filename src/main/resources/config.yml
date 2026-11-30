@@ -15,7 +15,7 @@ alerts:
   # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
   cooldown-seconds: 3.0
   # Supported placeholders: {player}, {check}, {violations}
-  format: "&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})"
+  format: "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
 
 checks:
   air-stuck:
@@ -56,6 +56,11 @@ checks:
       slow-falling: true
       no-gravity: true
       special-blocks: true
+
+    # Send players suspected of AirStuck back to the last server-confirmed
+    # position where they were standing before the jump.
+    punishment:
+      return-to-jump-origin: true
 
     debug:
       enabled: false
@@ -111,6 +116,17 @@ checks:
       - SCAFFOLDING
       - WATER
       - LAVA
+
+    # On a confirmed NoFall flag, repeatedly lift the player, then force a
+    # controlled descent and apply a FALL damage source on a real landing.
+    punishment:
+      enabled: true
+      rise-ticks: 8
+      rise-per-tick: 0.8
+      fall-step-per-tick: 0.75
+      maximum-fall-ticks: 160
+      damage-multiplier: 1.0
+      maximum-damage: 20.0
 
     debug:
       enabled: false
