@@ -26,4 +26,13 @@ jobs:
           cache: maven
 
       - name: Run unit tests and package
-        run: mvn --batch-mode --no-transfer-progress verify
+        run: mvn --batch-mode --no-transfer-progress clean verify
+
+      - name: Upload CWguard JAR
+        if: matrix.java == 21
+        uses: actions/upload-artifact@v4
+        with:
+          name: CWguard-JAR
+          path: target/cwguard-*.jar
+          if-no-files-found: error
+          retention-days: 14
