@@ -1,8 +1,11 @@
 package dev.tsfgac;
 
+import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.listener.PlayerStateListener;
+import dev.tsfgac.packet.PacketCheckManager;
+import dev.tsfgac.packet.PacketEventsHook;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -10,6 +13,8 @@ public final class CWguardPlugin extends JavaPlugin {
 
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
+    private PacketCheckManager packetCheckManager;
+    private PacketEventsHook packetEventsHook;
 
     @Override
     public void onEnable() {
@@ -41,8 +46,15 @@ public final class CWguardPlugin extends JavaPlugin {
                     new PlayerStateListener(airStuckCheck, alertManager),
                     this
             );
+
+            packetCheckManager = new PacketCheckManager(this);
+            packetCheckManager.registerCheck(airStuckCheck);
+
+            packetEventsHook = new PacketEventsHook(this, packetCheckManager);
+            packetEventsHook.register();
+
             airStuckCheck.start();
-            getLogger().info("AirStuck check enabled (staff alerts only; no automatic punishments).");
+            getLogger().info("AirStuck packet check enabled (staff alerts only; no automatic punishments).");
         } else {
             getLogger().info("AirStuck check is disabled in config.yml.");
         }
@@ -52,6 +64,12 @@ public final class CWguardPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (packetEventsHook != null) {
+            packetEventsHook.unregister();
+        }
+        if (packetCheckManager != null) {
+            packetCheckManager.clear();
+        }
         if (airStuckCheck != null) {
             airStuckCheck.stop();
         }
