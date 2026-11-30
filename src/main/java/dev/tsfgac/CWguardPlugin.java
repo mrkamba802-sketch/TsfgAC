@@ -4,6 +4,7 @@ import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
+import dev.tsfgac.checks.noslow.NoSlowCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -16,6 +17,7 @@ public final class CWguardPlugin extends JavaPlugin {
     private AirStuckCheck airStuckCheck;
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
+    private NoSlowCheck noSlowCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -58,6 +60,12 @@ public final class CWguardPlugin extends JavaPlugin {
             noWebCheck = new NoWebCheck(this, noWebConfig, alertManager);
         }
 
+        ConfigurationSection noSlowConfig =
+                getConfig().getConfigurationSection("checks.no-slow");
+        if (noSlowConfig != null && noSlowConfig.getBoolean("enabled", true)) {
+            noSlowCheck = new NoSlowCheck(this, noSlowConfig, alertManager);
+        }
+
         if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
                     new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
@@ -87,7 +95,14 @@ public final class CWguardPlugin extends JavaPlugin {
             getLogger().info("NoWeb movement check enabled.");
         }
 
-        if (airStuckCheck == null && noFallCheck == null && noWebCheck == null) {
+        if (noSlowCheck != null) {
+            getServer().getPluginManager().registerEvents(noSlowCheck, this);
+            noSlowCheck.start();
+            getLogger().info("NoSlow movement check enabled.");
+        }
+
+        if (airStuckCheck == null && noFallCheck == null
+                && noWebCheck == null && noSlowCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -110,6 +125,9 @@ public final class CWguardPlugin extends JavaPlugin {
         }
         if (noWebCheck != null) {
             noWebCheck.clear();
+        }
+        if (noSlowCheck != null) {
+            noSlowCheck.stop();
         }
         if (alertManager != null) {
             alertManager.clear();
