@@ -68,7 +68,6 @@ public final class NoSlowCheck implements Listener {
     private final int minimumFoodUseTicks;
     private final int fastUseRetryLockTicks;
     private final int impulseModelTicks;
-    private final long alertCooldownNanos;
 
     private final boolean ignoreCreative;
     private final boolean ignoreSpectator;
@@ -122,8 +121,11 @@ public final class NoSlowCheck implements Listener {
         this.maximumImpulseSpeed = positive(
                 config, "maximum-impulse-speed", 2.0
         );
+        // Require a longer, uninterrupted evidence window. The previous
+        // four-tick threshold combined with immediate first-sample resets
+        // interrupted legitimate sprint-to-eat transitions.
         this.requiredSuspiciousTicks = Math.max(
-                4, config.getInt("required-suspicious-ticks", 4)
+                5, config.getInt("required-suspicious-ticks", 5)
         );
         this.minimumFoodUseTicks = Math.max(
                 VANILLA_FOOD_USE_TICKS - DEFAULT_FOOD_USE_TOLERANCE_TICKS,
@@ -136,7 +138,6 @@ public final class NoSlowCheck implements Listener {
         this.impulseModelTicks = Math.max(
                 1, config.getInt("impulse-model-ticks", 12)
         );
-        this.alertCooldownNanos = millis(config, "alert-cooldown-ms", 3_000L);
 
         ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
         this.ignoreCreative = bool(exemptions, "creative", true);
@@ -308,7 +309,7 @@ public final class NoSlowCheck implements Listener {
             long elapsedTicks = currentTick - startedAt;
             if (elapsedTicks < minimumFoodUseTicks) {
                 event.setCancelled(true);
-                registerViolation(player, state, System.nanoTime(),
+                registerViolation(player, state,
                         "fast-eat:" + elapsedTicks + "t");
                 state.suspicious = true;
                 state.suspicionHoldTicks = fastUseRetryLockTicks;
@@ -415,7 +416,14 @@ public final class NoSlowCheck implements Listener {
                 state.suspiciousTicks = 0;
                 state.legitimateTicks = 0;
                 state.suspicious = false;
-                state.startedWhileSprinting = player.isSprinting();
+                double preUseSpeed = Math.hypot(state.lastMovementX, state.lastMovementZ);
+                double normalSpeed = movementSpeedAttribute(player)
+                        * VANILLA_SPEED_TO_BLOCKS_PER_TICK;
+                // Sprint momentum can continue briefly after a legitimate player
+                // starts eating. Give that decaying momentum time to settle before
+                // collecting NoSlow evidence.
+                state.useStartGraceTicks = player.isSprinting()
+                        || preUseSpeed > normalSpeed * 1.15 ? 4 : 2;
             }
 
             // Ignore impossible single-sample jumps unless a velocity event
@@ -468,7 +476,7 @@ public final class NoSlowCheck implements Listener {
                 }
             }
 
-            if (player.isSprinting() || state.startedWhileSprinting) {
+            if (player.isSprinting()) {
                 allowedInput *= sprintAllowanceMultiplier;
             }
             if (!inWater && (!player.isOnGround() || player.isJumping())) {
@@ -478,7 +486,14 @@ public final class NoSlowCheck implements Listener {
 
             // Compare total speed against retained momentum plus the small
             // amount of new input permitted while the item is active.
-            boolean tooFast = actualSpeed > predictedSpeed + allowedInput;
+            boolean startupGrace = state.useStartGraceTicks > 0;
+            if (startupGrace) {
+                state.useStartGraceTicks--;
+                state.suspiciousTicks = 0;
+                state.legitimateTicks = 0;
+            }
+            boolean tooFast = !startupGrace
+                    && actualSpeed > predictedSpeed + allowedInput;
 
             if (tooFast) {
                 state.suspiciousTicks++;
@@ -497,20 +512,6 @@ public final class NoSlowCheck implements Listener {
                 }
             }
 
-            // Food/drink use is interrupted on the first suspicious movement
-            // sample. The longer confirmation threshold remains for non-food
-            // item-use checks, but must not delay the active-use reset.
-            if (tooFast && state.suspiciousTicks == 1
-                    && blockEatingWhileSuspicious
-                    && isConsumable(player.getActiveItem().getType())) {
-                state.suspicious = true;
-                state.suspicionHoldTicks = fastUseRetryLockTicks;
-                state.legitimateTicks = 0;
-                registerViolation(player, state, now,
-                        "instant-use-reset:" + String.format("%.3f", actualSpeed));
-                blockActiveUse(player, state, fastUseRetryLockTicks);
-            }
-
             if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks
                     && !state.suspicious) {
                 state.suspicious = true;
@@ -518,7 +519,7 @@ public final class NoSlowCheck implements Listener {
                 state.useBlockedUntilTick = Math.max(
                         state.useBlockedUntilTick, currentTick + 20L
                 );
-                registerViolation(player, state, now,
+                registerViolation(player, state,
                         "move-while-using:" + String.format("%.3f", actualSpeed));
                 if (blockEatingWhileSuspicious && player.hasActiveItem()
                         && isConsumable(player.getActiveItem().getType())) {
@@ -563,21 +564,19 @@ public final class NoSlowCheck implements Listener {
         player.updateInventory();
         state.wasUsingItem = false;
         state.activeUseStartTick = -1L;
-        state.startedWhileSprinting = false;
+        state.useStartGraceTicks = 0;
     }
 
     private void registerViolation(
             Player player,
             PlayerState state,
-            long now,
             String evidence
     ) {
         state.violations++;
-        if (state.lastAlertNanos == 0L
-                || now - state.lastAlertNanos >= alertCooldownNanos) {
-            alerts.alert(player, checkName, state.violations);
-            state.lastAlertNanos = now;
-        }
+        // Always enqueue each increment. AlertManager applies the cooldown and
+        // drains the queue in FIFO order; local throttling here skipped x2/x3
+        // and caused the next visible message to jump directly to x4.
+        alerts.alert(player, checkName, state.violations);
         if (debug) {
             plugin.getLogger().info("[CWguard debug] " + player.getName()
                     + " check=" + checkName + " vl=" + state.violations
@@ -695,15 +694,6 @@ public final class NoSlowCheck implements Listener {
         return section == null ? fallback : section.getBoolean(path, fallback);
     }
 
-    private static long millis(
-            ConfigurationSection section,
-            String path,
-            long fallback
-    ) {
-        long value = section.getLong(path, fallback);
-        return Math.max(0L, value) * 1_000_000L;
-    }
-
     private static final class PlayerState {
         private UUID worldId;
         private double lastX;
@@ -716,15 +706,14 @@ public final class NoSlowCheck implements Listener {
         private long activeUseStartTick = -1L;
         private long useBlockedUntilTick;
         private boolean suspicious;
-        private boolean startedWhileSprinting;
         private long lastSampleNanos;
-        private long lastAlertNanos;
         private int suspiciousTicks;
         private int legitimateTicks;
         private int violations;
         private int impulseTicks;
         private int teleportGraceTicks;
         private int suspicionHoldTicks;
+        private int useStartGraceTicks;
 
         private PlayerState(Player player) {
             resetAt(player.getLocation());
@@ -760,7 +749,7 @@ public final class NoSlowCheck implements Listener {
             wasUsingItem = false;
             activeUseStartTick = -1L;
             suspicious = false;
-            startedWhileSprinting = false;
+            useStartGraceTicks = 0;
             suspiciousTicks = 0;
             legitimateTicks = 0;
         }
