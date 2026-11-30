@@ -6,15 +6,17 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Broadcasts staff alerts and coalesces repeated detections.
+ * Sends every violation count in order. If a player/check produces x1, x2,
+ * x3 while the 3-second interval is active, each value is queued and later
+ * sent separately; counts are never coalesced or skipped.
  *
- * The cooldown is per player + check, so a noisy check does not suppress
- * unrelated alerts. Counts keep increasing while messages are throttled.
+ * All public methods are expected to be called on the server thread.
  */
 public final class AlertManager {
 
@@ -46,47 +48,51 @@ public final class AlertManager {
     }
 
     public void alert(Player target, String checkName, int violations) {
-        if (!enabled || !target.isOnline()) {
+        if (!enabled || !target.isOnline() || violations < 1) {
             return;
         }
 
         AlertKey key = new AlertKey(target.getUniqueId(), checkName);
         AlertState state = states.computeIfAbsent(key, ignored -> new AlertState());
-        long now = System.nanoTime();
+        state.pendingViolations.addLast(violations);
+        dispatchNext(target, checkName, state);
+    }
 
-        if (cooldownNanos == 0L || state.lastSentNanos == 0L
-                || now - state.lastSentNanos >= cooldownNanos) {
-            send(target, checkName, violations);
-            state.lastSentNanos = now;
-            state.pendingViolations = 0;
+    private void dispatchNext(Player target, String checkName, AlertState state) {
+        if (state.pendingTask != null || state.pendingViolations.isEmpty()) {
             return;
         }
 
-        state.pendingViolations = Math.max(state.pendingViolations, violations);
-
-        if (state.pendingTask != null) {
+        if (!target.isOnline()) {
+            state.pendingViolations.clear();
             return;
         }
 
-        long remainingNanos = cooldownNanos - (now - state.lastSentNanos);
-        long delayTicks = Math.max(
-                1L,
-                (long) Math.ceil(remainingNanos / 50_000_000.0)
-        );
+        long remainingNanos = state.nextAllowedNanos - System.nanoTime();
+        if (remainingNanos > 0L) {
+            long delayTicks = Math.max(
+                    1L,
+                    (long) Math.ceil(remainingNanos / 50_000_000.0)
+            );
 
-        state.pendingTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            state.pendingTask = null;
+            state.pendingTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                state.pendingTask = null;
+                dispatchNext(target, checkName, state);
+            }, delayTicks);
+            return;
+        }
 
-            if (state.pendingViolations <= 0 || !target.isOnline()) {
-                state.pendingViolations = 0;
-                return;
+        int nextViolation = state.pendingViolations.removeFirst();
+        send(target, checkName, nextViolation);
+        state.nextAllowedNanos = System.nanoTime() + cooldownNanos;
+
+        if (!state.pendingViolations.isEmpty()) {
+            if (cooldownNanos == 0L) {
+                dispatchNext(target, checkName, state);
+            } else {
+                dispatchNext(target, checkName, state);
             }
-
-            int latestViolations = state.pendingViolations;
-            state.pendingViolations = 0;
-            send(target, checkName, latestViolations);
-            state.lastSentNanos = System.nanoTime();
-        }, delayTicks);
+        }
     }
 
     private void send(Player target, String checkName, int violations) {
@@ -135,8 +141,8 @@ public final class AlertManager {
     private record AlertKey(UUID playerId, String checkName) {}
 
     private static final class AlertState {
-        private long lastSentNanos;
-        private int pendingViolations;
+        private final ArrayDeque<Integer> pendingViolations = new ArrayDeque<>();
+        private long nextAllowedNanos;
         private BukkitTask pendingTask;
     }
 }
