@@ -1,6 +1,9 @@
 package dev.tsfgac.checks.airstuck;
 
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import dev.tsfgac.alerts.AlertManager;
+import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.GameMode;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -12,18 +15,21 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * Samples player positions once per server tick. This catches a player whose
- * position remains frozen even when no PlayerMoveEvent is fired.
+ * AirStuck check:
+ * - reads client movement packets through PacketEvents;
+ * - parses packets on PacketEvents' networking thread without touching Bukkit;
+ * - queues immutable snapshots and evaluates them on the main server thread;
+ * - uses server collision shapes and server context for the decision.
  *
- * Flags only generate staff alerts. No movement is cancelled and no player
- * is kicked or banned.
+ * It only sends staff alerts. It never cancels movement or punishes players.
  */
-public final class AirStuckCheck {
+public final class AirStuckCheck implements PacketCheck {
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -61,7 +67,9 @@ public final class AirStuckCheck {
     private final boolean ignoreSpecialBlocks;
     private final boolean debug;
 
-    private final Map<UUID, PlayerState> players = new HashMap<>();
+    private final Map<UUID, PlayerState> players = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<MovementPacketSample> packetSamples =
+            new ConcurrentLinkedQueue<>();
 
     private BukkitTask samplingTask;
     private long serverTick;
@@ -124,6 +132,51 @@ public final class AirStuckCheck {
         this.debug = bool(debugSection, "enabled", false);
     }
 
+    /**
+     * Called on PacketEvents' networking thread. Never use Bukkit objects here.
+     */
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (!WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+            return;
+        }
+
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
+        }
+
+        WrapperPlayClientPlayerFlying packet = new WrapperPlayClientPlayerFlying(event);
+        long receivedAtNanos = System.nanoTime();
+
+        if (!packet.hasPositionChanged()) {
+            packetSamples.offer(new MovementPacketSample(
+                    playerId, false, 0.0, 0.0, 0.0, packet.isOnGround(), receivedAtNanos
+            ));
+            return;
+        }
+
+        com.github.retrooper.packetevents.protocol.world.Location location =
+                packet.getLocation();
+
+        if (location == null
+                || !Double.isFinite(location.getX())
+                || !Double.isFinite(location.getY())
+                || !Double.isFinite(location.getZ())) {
+            return;
+        }
+
+        packetSamples.offer(new MovementPacketSample(
+                playerId,
+                true,
+                location.getX(),
+                location.getY(),
+                location.getZ(),
+                packet.isOnGround(),
+                receivedAtNanos
+        ));
+    }
+
     public void start() {
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             players.put(player.getUniqueId(), new PlayerState(player, newTracker()));
@@ -143,6 +196,7 @@ public final class AirStuckCheck {
             samplingTask = null;
         }
         players.clear();
+        packetSamples.clear();
     }
 
     public void grantVelocityGrace(Player player) {
@@ -167,6 +221,11 @@ public final class AirStuckCheck {
                 ignored -> new PlayerState(player, newTracker())
         );
         state.graceTicks = Math.max(state.graceTicks, ticks);
+        state.packetPositionInitialized = false;
+        state.pendingPacketSamples = 0;
+        state.pendingPacketDeltaX = 0.0;
+        state.pendingPacketDeltaY = 0.0;
+        state.pendingPacketDeltaZ = 0.0;
         resetMovementState(player, state);
     }
 
@@ -174,15 +233,25 @@ public final class AirStuckCheck {
         serverTick++;
 
         for (Player player : plugin.getServer().getOnlinePlayers()) {
-            long nowNanos = System.nanoTime();
-            PlayerState state = players.computeIfAbsent(
+            players.computeIfAbsent(
                     player.getUniqueId(),
                     ignored -> new PlayerState(player, newTracker())
             );
+        }
+
+        drainPacketSamples();
+
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            long nowNanos = System.nanoTime();
+            PlayerState state = players.get(player.getUniqueId());
+            if (state == null) {
+                continue;
+            }
 
             if (!state.worldId.equals(player.getWorld().getUID())) {
                 state.worldId = player.getWorld().getUID();
                 state.graceTicks = teleportGraceTicks;
+                state.packetPositionInitialized = false;
                 resetMovementState(player, state);
                 continue;
             }
@@ -225,6 +294,20 @@ public final class AirStuckCheck {
             double deltaY = y - state.lastY;
             double deltaZ = z - state.lastZ;
 
+            // Prefer movement deltas reported by PacketEvents when available.
+            // These are client claims, so they are combined with server-side
+            // collision and player-state checks rather than trusted in isolation.
+            if (state.pendingPacketSamples > 0) {
+                deltaX = state.pendingPacketDeltaX;
+                deltaY = state.pendingPacketDeltaY;
+                deltaZ = state.pendingPacketDeltaZ;
+            }
+
+            state.pendingPacketSamples = 0;
+            state.pendingPacketDeltaX = 0.0;
+            state.pendingPacketDeltaY = 0.0;
+            state.pendingPacketDeltaZ = 0.0;
+
             state.airborneTicks++;
 
             boolean hasFallDistanceEvidence =
@@ -243,7 +326,6 @@ public final class AirStuckCheck {
 
             if (candidate) {
                 state.violations++;
-
                 alerts.alert(player, checkName, state.violations);
 
                 if (debug) {
@@ -253,6 +335,8 @@ public final class AirStuckCheck {
                                     + " vl=" + state.violations
                                     + " frozenTicks=" + state.tracker.getFrozenTicks()
                                     + " fallDistance=" + player.getFallDistance()
+                                    + " packetGround=" + state.lastPacketOnGround
+                                    + " packetSamples=" + state.lastPacketCount
                                     + " delta=(" + deltaX + "," + deltaY + "," + deltaZ + ")"
                     );
                 }
@@ -262,6 +346,36 @@ public final class AirStuckCheck {
             state.lastY = y;
             state.lastZ = z;
             state.lastSampleNanos = nowNanos;
+            state.lastPacketCount = 0;
+        }
+    }
+
+    private void drainPacketSamples() {
+        MovementPacketSample sample;
+        while ((sample = packetSamples.poll()) != null) {
+            PlayerState state = players.get(sample.playerId());
+            if (state == null) {
+                continue;
+            }
+
+            state.lastPacketOnGround = sample.clientOnGround();
+            state.lastPacketCount++;
+
+            if (!sample.positionChanged()) {
+                continue;
+            }
+
+            if (state.packetPositionInitialized) {
+                state.pendingPacketDeltaX += sample.x() - state.packetX;
+                state.pendingPacketDeltaY += sample.y() - state.packetY;
+                state.pendingPacketDeltaZ += sample.z() - state.packetZ;
+                state.pendingPacketSamples++;
+            }
+
+            state.packetX = sample.x();
+            state.packetY = sample.y();
+            state.packetZ = sample.z();
+            state.packetPositionInitialized = true;
         }
     }
 
@@ -426,6 +540,10 @@ public final class AirStuckCheck {
         state.lastY = player.getY();
         state.lastZ = player.getZ();
         state.lastSampleNanos = System.nanoTime();
+        state.pendingPacketSamples = 0;
+        state.pendingPacketDeltaX = 0.0;
+        state.pendingPacketDeltaY = 0.0;
+        state.pendingPacketDeltaZ = 0.0;
     }
 
     private AirStuckEvidenceTracker newTracker() {
@@ -458,6 +576,16 @@ public final class AirStuckCheck {
         UNKNOWN
     }
 
+    private record MovementPacketSample(
+            UUID playerId,
+            boolean positionChanged,
+            double x,
+            double y,
+            double z,
+            boolean clientOnGround,
+            long receivedAtNanos
+    ) {}
+
     private static final class PlayerState {
         private final AirStuckEvidenceTracker tracker;
         private UUID worldId;
@@ -468,6 +596,18 @@ public final class AirStuckCheck {
         private int graceTicks;
         private int airborneTicks;
         private int violations;
+
+        // Accessed only by the main thread. Packet thread writes to packetSamples.
+        private boolean packetPositionInitialized;
+        private double packetX;
+        private double packetY;
+        private double packetZ;
+        private double pendingPacketDeltaX;
+        private double pendingPacketDeltaY;
+        private double pendingPacketDeltaZ;
+        private int pendingPacketSamples;
+        private boolean lastPacketOnGround;
+        private int lastPacketCount;
 
         private PlayerState(Player player, AirStuckEvidenceTracker tracker) {
             this.tracker = tracker;
