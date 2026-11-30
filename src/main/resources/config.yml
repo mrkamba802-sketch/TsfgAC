@@ -1,11 +1,74 @@
+# CWguard by ClacyWorld
+# All distances are measured in Minecraft blocks.
+# Tick values are server ticks (20 ticks ~= 1 second at 20 TPS).
+
+general:
+  debug: false
+  # Do not enable automatic punishments until checks have been tested on your server.
+  automatic-punishments: false
+
+alerts:
+  enabled: true
+  permission: "cwguard.alerts"
+  send-to-console: true
+  # Minimum interval between alerts for the same player + check.
+  # Additional violations during this period are coalesced into one later alert.
+  cooldown-seconds: 3.0
+  # Supported placeholders: {player}, {check}, {violations}
+  format: "&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})"
+
 checks:
   air-stuck:
     enabled: true
-    # Candidate messages are diagnostic only. This check never punishes players.
-    debug-candidates: false
-    # Number of qualifying movement samples needed to record a candidate.
-    minimum-samples: 8
-    # Vertical movement under this value is treated as effectively unchanged.
+    check-name: "AirStuck"
+
+    # Number of consecutive server samples required before a flag.
+    minimum-still-ticks: 8
+    # Ignore the first ticks after leaving support; this also reduces edge/step noise.
+    minimum-airborne-ticks: 4
+    # Repeated flags while the same freeze pattern remains active.
+    repeat-flag-interval-ticks: 20
+
+    # A vertical delta at or below this value is treated as unchanged.
     vertical-delta-epsilon: 0.0001
-    # Require horizontal movement so ordinary stationary players are not sampled.
-    minimum-horizontal-delta: 0.01
+    # Horizontal movement at or above this value while Y is frozen is suspicious.
+    horizontal-motion-threshold: 0.01
+    # A total displacement at or below this value is treated as a full freeze.
+    full-stationary-distance: 0.0001
+    # A downward step of this size records evidence that the player was falling.
+    downward-evidence-delta: 0.02
+    # Or require this accumulated server fall distance as falling evidence.
+    minimum-fall-distance: 0.25
+
+    # Collision support is checked against exact block collision shapes.
+    support-tolerance: 0.08
+    support-surface-epsilon: 0.02
+
+    # Ignore movement briefly after server-side discontinuities.
+    grace-after-velocity-ticks: 10
+    grace-after-teleport-ticks: 20
+    grace-after-respawn-ticks: 20
+
+    # If two scheduler samples are farther apart than this, reset evidence.
+    # This avoids interpreting long server stalls as a player freeze.
+    maximum-sample-interval-ms: 150
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      levitation: true
+      slow-falling: true
+      no-gravity: true
+      special-blocks: true
+
+    debug:
+      # Log evidence details to console. Does not send staff alerts.
+      enabled: false
