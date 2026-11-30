@@ -1,8 +1,8 @@
 package dev.tsfgac;
 
-import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
+import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -13,6 +13,7 @@ public final class CWguardPlugin extends JavaPlugin {
 
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
+    private NoFallCheck noFallCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -39,24 +40,38 @@ public final class CWguardPlugin extends JavaPlugin {
 
         ConfigurationSection airStuckConfig =
                 getConfig().getConfigurationSection("checks.air-stuck");
-
         if (airStuckConfig != null && airStuckConfig.getBoolean("enabled", true)) {
             airStuckCheck = new AirStuckCheck(this, airStuckConfig, alertManager);
+        }
+
+        ConfigurationSection noFallConfig =
+                getConfig().getConfigurationSection("checks.no-fall");
+        if (noFallConfig != null && noFallConfig.getBoolean("enabled", true)) {
+            noFallCheck = new NoFallCheck(this, noFallConfig, alertManager);
+        }
+
+        if (airStuckCheck != null || noFallCheck != null) {
             getServer().getPluginManager().registerEvents(
-                    new PlayerStateListener(airStuckCheck, alertManager),
+                    new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
                     this
             );
 
             packetCheckManager = new PacketCheckManager(this);
-            packetCheckManager.registerCheck(airStuckCheck);
+            if (airStuckCheck != null) {
+                packetCheckManager.registerCheck(airStuckCheck);
+                airStuckCheck.start();
+                getLogger().info("AirStuck packet check enabled.");
+            }
+            if (noFallCheck != null) {
+                packetCheckManager.registerCheck(noFallCheck);
+                noFallCheck.start();
+                getLogger().info("NoFall packet check enabled.");
+            }
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);
             packetEventsHook.register();
-
-            airStuckCheck.start();
-            getLogger().info("AirStuck packet check enabled (staff alerts only; no automatic punishments).");
         } else {
-            getLogger().info("AirStuck check is disabled in config.yml.");
+            getLogger().info("All checks are disabled in config.yml.");
         }
 
         getLogger().info("CWguard by ClacyWorld enabled.");
@@ -72,6 +87,9 @@ public final class CWguardPlugin extends JavaPlugin {
         }
         if (airStuckCheck != null) {
             airStuckCheck.stop();
+        }
+        if (noFallCheck != null) {
+            noFallCheck.stop();
         }
         if (alertManager != null) {
             alertManager.clear();
