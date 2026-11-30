@@ -497,6 +497,20 @@ public final class NoSlowCheck implements Listener {
                 }
             }
 
+            // Food/drink use is interrupted on the first suspicious movement
+            // sample. The longer confirmation threshold remains for non-food
+            // item-use checks, but must not delay the active-use reset.
+            if (tooFast && state.suspiciousTicks == 1
+                    && blockEatingWhileSuspicious
+                    && isConsumable(player.getActiveItem().getType())) {
+                state.suspicious = true;
+                state.suspicionHoldTicks = fastUseRetryLockTicks;
+                state.legitimateTicks = 0;
+                registerViolation(player, state, now,
+                        "instant-use-reset:" + String.format("%.3f", actualSpeed));
+                blockActiveUse(player, state, fastUseRetryLockTicks);
+            }
+
             if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks
                     && !state.suspicious) {
                 state.suspicious = true;
@@ -547,6 +561,9 @@ public final class NoSlowCheck implements Listener {
         );
         player.clearActiveItem();
         player.updateInventory();
+        state.wasUsingItem = false;
+        state.activeUseStartTick = -1L;
+        state.startedWhileSprinting = false;
     }
 
     private void registerViolation(
