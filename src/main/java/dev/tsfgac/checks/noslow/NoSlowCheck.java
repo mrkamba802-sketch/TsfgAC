@@ -45,6 +45,9 @@ public final class NoSlowCheck implements Listener {
     private static final double ICE_SLIPPERINESS = 0.98;
     private static final double BLUE_ICE_SLIPPERINESS = 0.989;
     private static final double WATER_FRICTION = 0.80;
+    private static final int VANILLA_FOOD_USE_TICKS = 32;
+    private static final int DEFAULT_FOOD_USE_TOLERANCE_TICKS = 4;
+    private static final int DEFAULT_FAST_USE_RETRY_LOCK_TICKS = 10;
     private static final double VANILLA_SPEED_TO_BLOCKS_PER_TICK = 2.16;
     private static final double NANOS_PER_TICK = 50_000_000.0;
 
@@ -62,6 +65,8 @@ public final class NoSlowCheck implements Listener {
     private final double maximumSampleMovement;
     private final double maximumImpulseSpeed;
     private final int requiredSuspiciousTicks;
+    private final int minimumFoodUseTicks;
+    private final int fastUseRetryLockTicks;
     private final int impulseModelTicks;
     private final long alertCooldownNanos;
 
@@ -81,6 +86,7 @@ public final class NoSlowCheck implements Listener {
 
     private final Map<UUID, PlayerState> players = new HashMap<>();
     private BukkitTask samplingTask;
+    private long currentTick;
 
     public NoSlowCheck(
             JavaPlugin plugin,
@@ -103,10 +109,10 @@ public final class NoSlowCheck implements Listener {
                 config, "airborne-allowance-multiplier", 1.20
         );
         this.waterAllowanceMultiplier = positive(
-                config, "water-allowance-multiplier", 1.75
+                config, "water-allowance-multiplier", 1.15
         );
         this.waterCurrentAllowance = nonNegative(
-                config, "water-current-allowance", 0.025
+                config, "water-current-allowance", 0.015
         );
         this.maximumSampleMovement = positive(
                 config, "maximum-sample-movement", 2.5
@@ -115,7 +121,15 @@ public final class NoSlowCheck implements Listener {
                 config, "maximum-impulse-speed", 2.0
         );
         this.requiredSuspiciousTicks = Math.max(
-                2, config.getInt("required-suspicious-ticks", 3)
+                4, config.getInt("required-suspicious-ticks", 4)
+        );
+        this.minimumFoodUseTicks = Math.max(
+                VANILLA_FOOD_USE_TICKS - DEFAULT_FOOD_USE_TOLERANCE_TICKS,
+                config.getInt("minimum-food-use-ticks",
+                        VANILLA_FOOD_USE_TICKS - DEFAULT_FOOD_USE_TOLERANCE_TICKS)
+        );
+        this.fastUseRetryLockTicks = Math.max(
+                1, config.getInt("fast-use-retry-lock-ticks", DEFAULT_FAST_USE_RETRY_LOCK_TICKS)
         );
         this.impulseModelTicks = Math.max(
                 1, config.getInt("impulse-model-ticks", 12)
@@ -156,6 +170,7 @@ public final class NoSlowCheck implements Listener {
     }
 
     public void stop() {
+        currentTick = 0L;
         if (samplingTask != null) {
             samplingTask.cancel();
             samplingTask = null;
@@ -215,8 +230,8 @@ public final class NoSlowCheck implements Listener {
         // Preserve the actual knockback/explosion direction, but do not grant
         // a blanket exemption. The impulse is friction-decayed and checked
         // against the same small item-use acceleration allowance.
-        state.modelVelocityX = x;
-        state.modelVelocityZ = z;
+        state.coastVelocityX = x;
+        state.coastVelocityZ = z;
         state.lastMovementX = x;
         state.lastMovementZ = z;
         state.impulseTicks = impulseModelTicks;
@@ -250,8 +265,13 @@ public final class NoSlowCheck implements Listener {
             return;
         }
         PlayerState state = players.get(event.getPlayer().getUniqueId());
-        if (state == null || !state.suspicious || !isConsumable(event.getItem() == null
+        if (state == null || !isConsumable(event.getItem() == null
                 ? Material.AIR : event.getItem().getType())) {
+            return;
+        }
+        boolean movementLock = state.suspicious && state.suspicionHoldTicks > 0;
+        boolean fastUseLock = currentTick < state.useBlockedUntilTick;
+        if (!movementLock && !fastUseLock) {
             return;
         }
         if (event.getAction() == Action.RIGHT_CLICK_AIR
@@ -263,17 +283,36 @@ public final class NoSlowCheck implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onItemConsume(PlayerItemConsumeEvent event) {
-        if (!blockEatingWhileSuspicious) {
+        Player player = event.getPlayer();
+        PlayerState state = players.get(player.getUniqueId());
+        if (state == null) {
             return;
         }
 
-        PlayerState state = players.get(event.getPlayer().getUniqueId());
-        if (state != null && state.suspicious) {
-            // Cancel completion as a final safeguard; the active-use state is
-            // also interrupted directly by clearActiveItem().
+        if (blockEatingWhileSuspicious
+                && ((state.suspicious && state.suspicionHoldTicks > 0)
+                || currentTick < state.useBlockedUntilTick)) {
             event.setCancelled(true);
-            event.getPlayer().clearActiveItem();
+            blockActiveUse(player, state, fastUseRetryLockTicks);
+            return;
         }
+
+        // Do not infer a violation when the start sample was missed.
+        // The server-side active-use transition is captured by the tick sampler.
+        long startedAt = state.activeUseStartTick;
+        if (event.getItem().getType().isEdible() && startedAt >= 0L) {
+            long elapsedTicks = currentTick - startedAt;
+            if (elapsedTicks < minimumFoodUseTicks) {
+                event.setCancelled(true);
+                registerViolation(player, state, System.nanoTime(),
+                        "fast-eat:" + elapsedTicks + "t");
+                blockActiveUse(player, state, fastUseRetryLockTicks);
+                state.resetUseEvidence();
+                return;
+            }
+        }
+
+        state.activeUseStartTick = -1L;
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -282,6 +321,7 @@ public final class NoSlowCheck implements Listener {
     }
 
     private void sampleOnlinePlayers() {
+        currentTick++;
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             PlayerState state = players.computeIfAbsent(
                     player.getUniqueId(), ignored -> new PlayerState(player)
@@ -310,8 +350,8 @@ public final class NoSlowCheck implements Listener {
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
-                state.modelVelocityX = dx;
-                state.modelVelocityZ = dz;
+                state.coastVelocityX = dx;
+                state.coastVelocityZ = dz;
                 state.resetUseEvidence();
                 continue;
             }
@@ -321,8 +361,8 @@ public final class NoSlowCheck implements Listener {
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
-                state.modelVelocityX = dx;
-                state.modelVelocityZ = dz;
+                state.coastVelocityX = dx;
+                state.coastVelocityZ = dz;
                 state.resetUseEvidence();
                 continue;
             }
@@ -334,8 +374,8 @@ public final class NoSlowCheck implements Listener {
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
-                state.modelVelocityX = dx;
-                state.modelVelocityZ = dz;
+                state.coastVelocityX = dx;
+                state.coastVelocityZ = dz;
                 if (state.suspicious && state.suspicionHoldTicks > 0) {
                     // Keep the eating lock after actively interrupting the item.
                     // The client may keep holding right-click, so deny each
@@ -359,9 +399,10 @@ public final class NoSlowCheck implements Listener {
 
             if (!state.wasUsingItem) {
                 // Capture momentum immediately before item-use slowdown starts.
-                state.modelVelocityX = state.lastMovementX;
-                state.modelVelocityZ = state.lastMovementZ;
+                state.coastVelocityX = state.lastMovementX;
+                state.coastVelocityZ = state.lastMovementZ;
                 state.wasUsingItem = true;
+                state.activeUseStartTick = currentTick;
                 state.suspiciousTicks = 0;
                 state.legitimateTicks = 0;
                 state.suspicious = false;
@@ -378,8 +419,8 @@ public final class NoSlowCheck implements Listener {
                 state.sample(location, now);
                 state.lastMovementX = 0.0;
                 state.lastMovementZ = 0.0;
-                state.modelVelocityX = 0.0;
-                state.modelVelocityZ = 0.0;
+                state.coastVelocityX = 0.0;
+                state.coastVelocityZ = 0.0;
                 state.resetUseEvidence();
                 continue;
             }
@@ -387,9 +428,14 @@ public final class NoSlowCheck implements Listener {
             boolean inWater = player.isInWater() || player.isSwimming();
             double friction = horizontalFriction(player, inWater);
             double effectiveFriction = Math.pow(friction, elapsedTicks);
-            double predictedX = state.modelVelocityX * effectiveFriction;
-            double predictedZ = state.modelVelocityZ * effectiveFriction;
+            double predictedX = state.coastVelocityX * effectiveFriction;
+            double predictedZ = state.coastVelocityZ * effectiveFriction;
             double predictedSpeed = Math.hypot(predictedX, predictedZ);
+            // Only pre-existing momentum may contribute to the coast allowance.
+            // Never learn movement performed while using the item, otherwise a
+            // NoSlow client can feed its own excessive speed back into the model.
+            state.coastVelocityX = predictedX;
+            state.coastVelocityZ = predictedZ;
 
             double allowedInput = movementSpeedAttribute(player)
                     * VANILLA_SPEED_TO_BLOCKS_PER_TICK
@@ -402,7 +448,7 @@ public final class NoSlowCheck implements Listener {
                 allowedInput = allowedInput * waterAllowanceMultiplier
                         + waterCurrentAllowance;
                 if (player.hasPotionEffect(PotionEffectType.DOLPHINS_GRACE)) {
-                    allowedInput *= 1.5;
+                    allowedInput *= 1.30;
                 }
             }
 
@@ -412,7 +458,7 @@ public final class NoSlowCheck implements Listener {
             if (!inWater && (!player.isOnGround() || player.isJumping())) {
                 allowedInput *= airborneAllowanceMultiplier;
             }
-            allowedInput = (allowedInput + baseAllowance) * elapsedTicks;
+            allowedInput += baseAllowance;
 
             // Compare total speed against retained momentum plus the small
             // amount of new input permitted while the item is active.
@@ -435,20 +481,18 @@ public final class NoSlowCheck implements Listener {
                 }
             }
 
-            if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks) {
+            if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks
+                    && !state.suspicious) {
                 state.suspicious = true;
-                state.suspicionHoldTicks = 40;
+                state.suspicionHoldTicks = 20;
+                state.useBlockedUntilTick = Math.max(
+                        state.useBlockedUntilTick, currentTick + 20L
+                );
+                registerViolation(player, state, now,
+                        "move-while-using:" + String.format("%.3f", actualSpeed));
                 if (blockEatingWhileSuspicious && player.hasActiveItem()
                         && isConsumable(player.getActiveItem().getType())) {
-                    // Interrupt an in-progress eating/drinking action immediately,
-                    // not only when the consume event eventually fires.
-                    player.clearActiveItem();
-                }
-                if (state.lastAlertNanos == 0L
-                        || now - state.lastAlertNanos >= alertCooldownNanos) {
-                    state.violations++;
-                    alerts.alert(player, checkName, state.violations);
-                    state.lastAlertNanos = now;
+                    blockActiveUse(player, state, 20);
                 }
 
                 if (debug) {
@@ -457,7 +501,7 @@ public final class NoSlowCheck implements Listener {
                                     + " check=" + checkName
                                     + " vl=" + state.violations
                                     + " observed=" + actualSpeed
-                                    + " retained=" + predictedSpeed
+                                    + " coast=" + predictedSpeed
                                     + " allowedInput=" + allowedInput
                                     + " speedAttribute=" + movementSpeedAttribute(player)
                                     + " sprint=" + player.isSprinting()
@@ -469,23 +513,42 @@ public final class NoSlowCheck implements Listener {
                 }
             }
 
-            // Never feed an excessive speed sample back into the momentum
-            // model. Clamp it so sustained NoSlow speed cannot legitimize itself.
-            if (tooFast && actualSpeed > 1.0E-6) {
-                double clampedSpeed = predictedSpeed + allowedInput;
-                double scale = Math.min(1.0, clampedSpeed / actualSpeed);
-                state.modelVelocityX = dx * scale;
-                state.modelVelocityZ = dz * scale;
-            } else {
-                state.modelVelocityX = dx;
-                state.modelVelocityZ = dz;
-            }
-
+            // Preserve observed movement only as the next pre-use baseline.
+            // It is deliberately not copied back into the coast prediction.
+            state.lastMovementX = dx;
+            state.lastMovementZ = dz;
             state.sample(location, now);
 
             if (state.impulseTicks > 0) {
                 state.impulseTicks--;
             }
+        }
+    }
+
+    private void blockActiveUse(Player player, PlayerState state, int lockTicks) {
+        state.useBlockedUntilTick = Math.max(
+                state.useBlockedUntilTick, currentTick + Math.max(1, lockTicks)
+        );
+        player.clearActiveItem();
+        player.updateInventory();
+    }
+
+    private void registerViolation(
+            Player player,
+            PlayerState state,
+            long now,
+            String evidence
+    ) {
+        state.violations++;
+        if (state.lastAlertNanos == 0L
+                || now - state.lastAlertNanos >= alertCooldownNanos) {
+            alerts.alert(player, checkName, state.violations);
+            state.lastAlertNanos = now;
+        }
+        if (debug) {
+            plugin.getLogger().info("[CWguard debug] " + player.getName()
+                    + " check=" + checkName + " vl=" + state.violations
+                    + " evidence=" + evidence);
         }
     }
 
@@ -614,9 +677,11 @@ public final class NoSlowCheck implements Listener {
         private double lastZ;
         private double lastMovementX;
         private double lastMovementZ;
-        private double modelVelocityX;
-        private double modelVelocityZ;
+        private double coastVelocityX;
+        private double coastVelocityZ;
         private boolean wasUsingItem;
+        private long activeUseStartTick = -1L;
+        private long useBlockedUntilTick;
         private boolean suspicious;
         private boolean startedWhileSprinting;
         private long lastSampleNanos;
@@ -633,8 +698,8 @@ public final class NoSlowCheck implements Listener {
             Vector velocity = player.getVelocity();
             lastMovementX = velocity.getX();
             lastMovementZ = velocity.getZ();
-            modelVelocityX = lastMovementX;
-            modelVelocityZ = lastMovementZ;
+            coastVelocityX = lastMovementX;
+            coastVelocityZ = lastMovementZ;
         }
 
         private void sample(Location location, long now) {
@@ -650,8 +715,9 @@ public final class NoSlowCheck implements Listener {
             worldId = location.getWorld().getUID();
             lastMovementX = 0.0;
             lastMovementZ = 0.0;
-            modelVelocityX = 0.0;
-            modelVelocityZ = 0.0;
+            coastVelocityX = 0.0;
+            coastVelocityZ = 0.0;
+            useBlockedUntilTick = 0L;
             impulseTicks = 0;
             lastSampleNanos = System.nanoTime();
             resetUseEvidence();
@@ -659,6 +725,7 @@ public final class NoSlowCheck implements Listener {
 
         private void resetUseEvidence() {
             wasUsingItem = false;
+            activeUseStartTick = -1L;
             suspicious = false;
             startedWhileSprinting = false;
             suspiciousTicks = 0;
