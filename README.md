@@ -7,10 +7,12 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
-- No automatic kicks, setbacks, or bans are implemented.
+- AirStuck can return a flagged player to the last server-confirmed grounded position.
+- NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
+- NoWeb is alert-only; it does not teleport or damage a player.
 
 ## Dependencies
 
@@ -47,7 +49,7 @@ The default config already enables alerts for operators.
 Default:
 
 ```
-&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})
+&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})
 ```
 
 Placeholders:
@@ -69,16 +71,21 @@ NoFall inspects repeated client-reported `onGround=true` claims during a server-
 
 The check has exemptions for legitimate movement and fall-mitigation contexts, including water/liquids, cobwebs, slime blocks, honey blocks, beds, hay blocks, powder snow, scaffolding, slow falling, levitation, vehicles, gliding, riptide, teleportation, and velocity events. Server-side velocity changes receive a configurable grace period and reset fall evidence.
 
-This is still a heuristic, not a proof of cheating. NoFall only produces staff alerts and does not cancel movement or apply punishments.
+When enabled, NoFall uses a configurable correction sequence after a flag and applies a Bukkit fall damage source only after a detected landing on a normal surface. Review the punishment settings and test them on a staging server before enabling them on a live server.
+
+### NoWeb
+
+NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement packet outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. NoWeb currently sends staff alerts only.
 
 ## Packet check architecture
 
-Every detection module implements `PacketCheck` and is registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread; check implementations must only parse packet data and enqueue immutable snapshots there. Bukkit world/player APIs must be queried later on the server thread.
+AirStuck and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread; check implementations must only parse packet data and enqueue immutable snapshots there. Bukkit world/player APIs are queried later on the server thread.
+
+NoWeb uses Bukkit's server-side movement events and collision context instead of PacketEvents.
 
 Planned checks:
 - NoSlow
 - Criticals
-- NoWeb
 - BadDig
 - VoidClip
 - Motion
