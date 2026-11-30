@@ -52,11 +52,15 @@ public final class AirStuckCheck {
         );
 
         boolean eligible = isEligible(player);
+        // Fall distance is server-maintained context. We avoid Player#isOnGround(),
+        // which Paper documents as client-controlled and unreliable.
+        boolean hasFallDistanceEvidence = player.getFallDistance() > 0.0F;
+
         OptionalInt candidate = tracker.observe(
                 deltaX,
                 deltaY,
                 deltaZ,
-                player.isOnGround(),
+                hasFallDistanceEvidence,
                 eligible
         );
 
@@ -64,6 +68,7 @@ public final class AirStuckCheck {
             plugin.getLogger().info(
                     "[AirStuck candidate] player=" + player.getName()
                             + " samples=" + candidate.getAsInt()
+                            + " fallDistance=" + player.getFallDistance()
                             + " (diagnostic only; not a violation)"
             );
         }
