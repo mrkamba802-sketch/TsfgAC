@@ -4,6 +4,8 @@ main: dev.tsfgac.CWguardPlugin
 api-version: '1.21'
 author: ClacyWorld
 description: CWguard anti-cheat for Paper and compatible servers
+depend:
+  - packetevents
 
 permissions:
   cwguard.alerts:
