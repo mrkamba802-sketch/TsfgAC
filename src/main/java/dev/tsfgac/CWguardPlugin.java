@@ -32,7 +32,7 @@ public final class CWguardPlugin extends JavaPlugin {
                 alertConfig.getString("permission", "cwguard.alerts"),
                 alertConfig.getString(
                         "format",
-                        "&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})"
+                        "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
                 ),
                 alertConfig.getBoolean("send-to-console", true),
                 Math.max(0.0, alertConfig.getDouble("cooldown-seconds", 3.0))
