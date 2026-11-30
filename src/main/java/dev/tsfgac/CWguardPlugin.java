@@ -3,6 +3,7 @@ package dev.tsfgac;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
+import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -14,6 +15,7 @@ public final class CWguardPlugin extends JavaPlugin {
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
     private NoFallCheck noFallCheck;
+    private NoWebCheck noWebCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -50,12 +52,20 @@ public final class CWguardPlugin extends JavaPlugin {
             noFallCheck = new NoFallCheck(this, noFallConfig, alertManager);
         }
 
-        if (airStuckCheck != null || noFallCheck != null) {
+        ConfigurationSection noWebConfig =
+                getConfig().getConfigurationSection("checks.no-web");
+        if (noWebConfig != null && noWebConfig.getBoolean("enabled", true)) {
+            noWebCheck = new NoWebCheck(this, noWebConfig, alertManager);
+        }
+
+        if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
                     new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
                     this
             );
+        }
 
+        if (airStuckCheck != null || noFallCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -70,7 +80,14 @@ public final class CWguardPlugin extends JavaPlugin {
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);
             packetEventsHook.register();
-        } else {
+        }
+
+        if (noWebCheck != null) {
+            getServer().getPluginManager().registerEvents(noWebCheck, this);
+            getLogger().info("NoWeb movement check enabled.");
+        }
+
+        if (airStuckCheck == null && noFallCheck == null && noWebCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -90,6 +107,9 @@ public final class CWguardPlugin extends JavaPlugin {
         }
         if (noFallCheck != null) {
             noFallCheck.stop();
+        }
+        if (noWebCheck != null) {
+            noWebCheck.clear();
         }
         if (alertManager != null) {
             alertManager.clear();
