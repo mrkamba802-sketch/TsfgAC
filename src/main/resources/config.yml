@@ -177,3 +177,46 @@ checks:
 
     debug:
       enabled: false
+
+  no-slow:
+    enabled: true
+    check-name: "NoSlow"
+
+    # Vanilla item-use slowdown is modeled as a fraction of normal movement.
+    # Speed potion levels are included through the effective movement attribute.
+    vanilla-slowdown-factor: 0.20
+    movement-tolerance-multiplier: 1.25
+    base-allowance: 0.012
+
+    # Small local allowances for sprinting and airborne/jump movement.
+    sprint-allowance-multiplier: 1.25
+    airborne-allowance-multiplier: 1.20
+
+    # Ice retains momentum through its slipperiness; the check predicts that
+    # momentum rather than disabling NoSlow on ice.
+    maximum-sample-movement: 2.5
+
+    # Explosion and hit impulses seed a decaying motion model; they are not
+    # a blanket bypass. Impulse speed is clamped before entering the model.
+    maximum-impulse-speed: 2.0
+    impulse-model-ticks: 12
+
+    # Require consistent excess movement over multiple server ticks.
+    required-suspicious-ticks: 3
+    alert-cooldown-ms: 3000
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      swimming: true
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
