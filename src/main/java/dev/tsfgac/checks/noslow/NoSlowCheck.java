@@ -62,6 +62,9 @@ public final class NoSlowCheck implements Listener {
     private final double airborneAllowanceMultiplier;
     private final double waterAllowanceMultiplier;
     private final double waterCurrentAllowance;
+    private final double waterEfficiencyAllowanceMultiplier;
+    private final double dolphinsGraceAllowanceMultiplier;
+    private final double dolphinsGraceDepthStriderMultiplier;
     private final double maximumSampleMovement;
     private final double maximumImpulseSpeed;
     private final int requiredSuspiciousTicks;
@@ -107,13 +110,23 @@ public final class NoSlowCheck implements Listener {
         this.airborneAllowanceMultiplier = positive(
                 config, "airborne-allowance-multiplier", 1.20
         );
-        // Clamp legacy configs too: an older 1.75 water multiplier made the
-        // water threshold permissive enough to hide NoSlow movement.
+        // Keep the water envelope tighter by default, and clamp old configs
+        // that still contain the former permissive 1.15 value.
         this.waterAllowanceMultiplier = bounded(
-                config, "water-allowance-multiplier", 1.15, 0.90, 1.15
+                config, "water-allowance-multiplier", 1.08, 0.95, 1.08
         );
         this.waterCurrentAllowance = bounded(
                 config, "water-current-allowance", 0.015, 0.0, 0.020
+        );
+        this.waterEfficiencyAllowanceMultiplier = bounded(
+                config, "water-efficiency-allowance-multiplier", 1.35, 1.0, 1.75
+        );
+        this.dolphinsGraceAllowanceMultiplier = bounded(
+                config, "dolphins-grace-allowance-multiplier", 2.5, 1.5, 3.5
+        );
+        this.dolphinsGraceDepthStriderMultiplier = bounded(
+                config, "dolphins-grace-depth-strider-allowance-multiplier",
+                6.9, this.dolphinsGraceAllowanceMultiplier, 8.0
         );
         this.maximumSampleMovement = positive(
                 config, "maximum-sample-movement", 2.5
@@ -467,12 +480,26 @@ public final class NoSlowCheck implements Listener {
                     * movementToleranceMultiplier;
 
             if (inWater) {
-                // Water currents and swimming acceleration are allowed for,
-                // but the item-use slowdown is still enforced.
+                // Water currents get a small fixed allowance, while the
+                // baseline multiplier is intentionally stricter than on land.
                 allowedInput = allowedInput * waterAllowanceMultiplier
                         + waterCurrentAllowance;
+
+                double waterEfficiency = waterMovementEfficiency(player);
                 if (player.hasPotionEffect(PotionEffectType.DOLPHINS_GRACE)) {
-                    allowedInput *= 1.30;
+                    // Dolphin's Grace greatly reduces water drag. Depth Strider
+                    // compounds that effect, so model both real vanilla bonuses
+                    // instead of the old fixed 1.30 multiplier.
+                    double graceMultiplier = dolphinsGraceAllowanceMultiplier
+                            + (dolphinsGraceDepthStriderMultiplier
+                            - dolphinsGraceAllowanceMultiplier) * waterEfficiency;
+                    allowedInput *= graceMultiplier;
+                } else {
+                    // Depth Strider increases water movement efficiency. The
+                    // attribute is read from the equipped gear, not guessed.
+                    allowedInput *= 1.0
+                            + (waterEfficiencyAllowanceMultiplier - 1.0)
+                            * waterEfficiency;
                 }
             }
 
@@ -601,7 +628,11 @@ public final class NoSlowCheck implements Listener {
 
     private double horizontalFriction(Player player, boolean inWater) {
         if (inWater) {
-            return WATER_FRICTION;
+            // Dolphin's Grace keeps horizontal momentum for longer than
+            // ordinary swimming; using normal water drag here caused false
+            // movement evidence for players with the legitimate effect.
+            return player.hasPotionEffect(PotionEffectType.DOLPHINS_GRACE)
+                    ? 0.96 : WATER_FRICTION;
         }
         if (!player.isOnGround()) {
             return 0.91;
@@ -620,6 +651,16 @@ public final class NoSlowCheck implements Listener {
 
         // Vanilla applies horizontal drag after the block's slipperiness.
         return 0.91 * slipperiness;
+    }
+
+    private double waterMovementEfficiency(Player player) {
+        AttributeInstance attribute = player.getAttribute(Attribute.WATER_MOVEMENT_EFFICIENCY);
+        if (attribute == null || !Double.isFinite(attribute.getValue())) {
+            return 0.0;
+        }
+        // Depth Strider normally raises this from 0 to 1. Clamp custom
+        // attribute values so they cannot make the detector numerically unstable.
+        return Math.max(0.0, Math.min(1.0, attribute.getValue()));
     }
 
     private double movementSpeedAttribute(Player player) {
