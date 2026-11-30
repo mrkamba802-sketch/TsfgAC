@@ -4,8 +4,7 @@
 
 general:
   debug: false
-  # Do not enable automatic punishments until checks have been tested on your server.
-  automatic-punishments: false
+  # Punishment behavior is controlled separately under each check.
 
 alerts:
   enabled: true
