@@ -1,6 +1,14 @@
-name: TsfgAC
+name: CWguard
 version: ${project.version}
-main: dev.tsfgac.TsfgACPlugin
+main: dev.tsfgac.CWguardPlugin
 api-version: '1.21'
-author: mrkamba802-sketch
-description: Experimental observe-only anti-cheat foundation
+author: ClacyWorld
+description: CWguard anti-cheat for Paper and compatible servers
+
+permissions:
+  cwguard.alerts:
+    description: Receive CWguard detection alerts
+    default: op
+  cwguard.admin:
+    description: Reload CWguard configuration
+    default: op
