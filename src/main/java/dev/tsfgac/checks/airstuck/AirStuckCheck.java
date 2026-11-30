@@ -1,125 +1,481 @@
 package dev.tsfgac.checks.airstuck;
 
+import dev.tsfgac.alerts.AlertManager;
 import org.bukkit.GameMode;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.data.Waterlogged;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.BoundingBox;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
- * Paper-facing adapter for AirStuck evidence collection.
+ * Samples player positions once per server tick. This catches a player whose
+ * position remains frozen even when no PlayerMoveEvent is fired.
  *
- * Important: a candidate is not a violation. This first milestone deliberately
- * has no VL, setback, kick, or ban path.
+ * Flags only generate staff alerts. No movement is cancelled and no player
+ * is kicked or banned.
  */
 public final class AirStuckCheck {
 
     private final JavaPlugin plugin;
-    private final int minimumSamples;
-    private final double verticalDeltaEpsilon;
-    private final double minimumHorizontalDelta;
-    private final boolean debugCandidates;
+    private final AlertManager alerts;
+    private final String checkName;
 
-    private final Map<UUID, AirStuckEvidenceTracker> trackers = new HashMap<>();
+    private final int minimumStillTicks;
+    private final int minimumAirborneTicks;
+    private final int repeatFlagIntervalTicks;
+    private final int velocityGraceTicks;
+    private final int teleportGraceTicks;
+    private final int respawnGraceTicks;
+    private final long maximumSampleIntervalNanos;
+
+    private final double verticalEpsilon;
+    private final double horizontalMotionThreshold;
+    private final double fullStationaryDistance;
+    private final double downwardEvidenceDelta;
+    private final double minimumFallDistance;
+    private final double supportTolerance;
+    private final double supportSurfaceEpsilon;
+
+    private final boolean ignoreCreative;
+    private final boolean ignoreSpectator;
+    private final boolean ignoreFlightAllowed;
+    private final boolean ignoreGliding;
+    private final boolean ignoreSwimming;
+    private final boolean ignoreRiptiding;
+    private final boolean ignoreVehicles;
+    private final boolean ignoreLiquids;
+    private final boolean ignorePowderedSnow;
+    private final boolean ignoreClimbing;
+    private final boolean ignoreLevitation;
+    private final boolean ignoreSlowFalling;
+    private final boolean ignoreNoGravity;
+    private final boolean ignoreSpecialBlocks;
+    private final boolean debug;
+
+    private final Map<UUID, PlayerState> players = new HashMap<>();
+
+    private BukkitTask samplingTask;
+    private long serverTick;
 
     public AirStuckCheck(
             JavaPlugin plugin,
-            int minimumSamples,
-            double verticalDeltaEpsilon,
-            double minimumHorizontalDelta,
-            boolean debugCandidates
+            ConfigurationSection config,
+            AlertManager alerts
     ) {
         this.plugin = plugin;
-        this.minimumSamples = minimumSamples;
-        this.verticalDeltaEpsilon = verticalDeltaEpsilon;
-        this.minimumHorizontalDelta = minimumHorizontalDelta;
-        this.debugCandidates = debugCandidates;
-    }
+        this.alerts = alerts;
+        this.checkName = config.getString("check-name", "AirStuck");
 
-    public void handleMovement(
-            Player player,
-            double deltaX,
-            double deltaY,
-            double deltaZ
-    ) {
-        AirStuckEvidenceTracker tracker = trackers.computeIfAbsent(
-                player.getUniqueId(),
-                ignored -> newTracker()
+        this.minimumStillTicks = Math.max(2, config.getInt("minimum-still-ticks", 8));
+        this.minimumAirborneTicks = Math.max(1, config.getInt("minimum-airborne-ticks", 4));
+        this.repeatFlagIntervalTicks = Math.max(1, config.getInt("repeat-flag-interval-ticks", 20));
+        this.velocityGraceTicks = Math.max(0, config.getInt("grace-after-velocity-ticks", 10));
+        this.teleportGraceTicks = Math.max(0, config.getInt("grace-after-teleport-ticks", 20));
+        this.respawnGraceTicks = Math.max(0, config.getInt("grace-after-respawn-ticks", 20));
+        this.maximumSampleIntervalNanos = Math.max(
+                50L,
+                config.getLong("maximum-sample-interval-ms", 150L)
+        ) * 1_000_000L;
+
+        this.verticalEpsilon = nonNegative(config, "vertical-delta-epsilon", 0.0001);
+        this.horizontalMotionThreshold = nonNegative(
+                config, "horizontal-motion-threshold", 0.01
+        );
+        this.fullStationaryDistance = nonNegative(
+                config, "full-stationary-distance", 0.0001
+        );
+        this.downwardEvidenceDelta = nonNegative(
+                config, "downward-evidence-delta", 0.02
+        );
+        this.minimumFallDistance = nonNegative(
+                config, "minimum-fall-distance", 0.25
+        );
+        this.supportTolerance = nonNegative(config, "support-tolerance", 0.08);
+        this.supportSurfaceEpsilon = nonNegative(
+                config, "support-surface-epsilon", 0.02
         );
 
-        boolean eligible = isEligible(player);
-        // Fall distance is server-maintained context. We avoid Player#isOnGround(),
-        // which Paper documents as client-controlled and unreliable.
-        boolean hasFallDistanceEvidence = player.getFallDistance() > 0.0F;
+        ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
+        this.ignoreCreative = bool(exemptions, "creative", true);
+        this.ignoreSpectator = bool(exemptions, "spectator", true);
+        this.ignoreFlightAllowed = bool(exemptions, "flight-allowed", true);
+        this.ignoreGliding = bool(exemptions, "gliding", true);
+        this.ignoreSwimming = bool(exemptions, "swimming", true);
+        this.ignoreRiptiding = bool(exemptions, "riptiding", true);
+        this.ignoreVehicles = bool(exemptions, "vehicles", true);
+        this.ignoreLiquids = bool(exemptions, "liquids", true);
+        this.ignorePowderedSnow = bool(exemptions, "powdered-snow", true);
+        this.ignoreClimbing = bool(exemptions, "climbing", true);
+        this.ignoreLevitation = bool(exemptions, "levitation", true);
+        this.ignoreSlowFalling = bool(exemptions, "slow-falling", true);
+        this.ignoreNoGravity = bool(exemptions, "no-gravity", true);
+        this.ignoreSpecialBlocks = bool(exemptions, "special-blocks", true);
 
-        OptionalInt candidate = tracker.observe(
-                deltaX,
-                deltaY,
-                deltaZ,
-                hasFallDistanceEvidence,
-                eligible
-        );
-
-        if (candidate.isPresent() && debugCandidates) {
-            plugin.getLogger().info(
-                    "[AirStuck candidate] player=" + player.getName()
-                            + " samples=" + candidate.getAsInt()
-                            + " fallDistance=" + player.getFallDistance()
-                            + " (diagnostic only; not a violation)"
-            );
-        }
+        ConfigurationSection debugSection = config.getConfigurationSection("debug");
+        this.debug = bool(debugSection, "enabled", false);
     }
 
-    public void reset(Player player) {
-        AirStuckEvidenceTracker tracker = trackers.get(player.getUniqueId());
-        if (tracker != null) {
-            tracker.reset();
+    public void start() {
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            players.put(player.getUniqueId(), new PlayerState(player, newTracker()));
         }
+
+        samplingTask = plugin.getServer().getScheduler().runTaskTimer(
+                plugin,
+                this::sampleOnlinePlayers,
+                1L,
+                1L
+        );
+    }
+
+    public void stop() {
+        if (samplingTask != null) {
+            samplingTask.cancel();
+            samplingTask = null;
+        }
+        players.clear();
+    }
+
+    public void grantVelocityGrace(Player player) {
+        grantGrace(player, velocityGraceTicks);
+    }
+
+    public void grantTeleportGrace(Player player) {
+        grantGrace(player, teleportGraceTicks);
+    }
+
+    public void grantRespawnGrace(Player player) {
+        grantGrace(player, respawnGraceTicks);
     }
 
     public void remove(Player player) {
-        trackers.remove(player.getUniqueId());
+        players.remove(player.getUniqueId());
     }
 
-    public void clear() {
-        trackers.clear();
+    private void grantGrace(Player player, int ticks) {
+        PlayerState state = players.computeIfAbsent(
+                player.getUniqueId(),
+                ignored -> new PlayerState(player, newTracker())
+        );
+        state.graceTicks = Math.max(state.graceTicks, ticks);
+        resetMovementState(player, state);
+    }
+
+    private void sampleOnlinePlayers() {
+        serverTick++;
+
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            long nowNanos = System.nanoTime();
+            PlayerState state = players.computeIfAbsent(
+                    player.getUniqueId(),
+                    ignored -> new PlayerState(player, newTracker())
+            );
+
+            if (!state.worldId.equals(player.getWorld().getUID())) {
+                state.worldId = player.getWorld().getUID();
+                state.graceTicks = teleportGraceTicks;
+                resetMovementState(player, state);
+                continue;
+            }
+
+            if (state.graceTicks > 0) {
+                state.graceTicks--;
+                resetMovementState(player, state);
+                continue;
+            }
+
+            if (!isEligible(player)) {
+                resetMovementState(player, state);
+                continue;
+            }
+
+            if (state.lastSampleNanos != 0L
+                    && nowNanos - state.lastSampleNanos > maximumSampleIntervalNanos) {
+                // A long server tick is inconclusive; do not treat it as player freeze.
+                resetMovementState(player, state);
+                continue;
+            }
+
+            SupportResult support = findSupport(player);
+            if (support != SupportResult.UNSUPPORTED) {
+                // Supported or unknown (e.g. unloaded neighboring chunk): no evidence.
+                resetMovementState(player, state);
+                continue;
+            }
+
+            if (ignoreSpecialBlocks && touchesSpecialBlock(player)) {
+                resetMovementState(player, state);
+                continue;
+            }
+
+            double x = player.getX();
+            double y = player.getY();
+            double z = player.getZ();
+
+            double deltaX = x - state.lastX;
+            double deltaY = y - state.lastY;
+            double deltaZ = z - state.lastZ;
+
+            state.airborneTicks++;
+
+            boolean hasFallDistanceEvidence =
+                    player.getFallDistance() >= minimumFallDistance;
+
+            boolean candidate = state.tracker.observe(
+                    deltaX,
+                    deltaY,
+                    deltaZ,
+                    false,
+                    true,
+                    hasFallDistanceEvidence,
+                    state.airborneTicks >= minimumAirborneTicks,
+                    serverTick
+            );
+
+            if (candidate) {
+                state.violations++;
+
+                alerts.alert(player, checkName, state.violations);
+
+                if (debug) {
+                    plugin.getLogger().info(
+                            "[CWguard debug] " + player.getName()
+                                    + " check=" + checkName
+                                    + " vl=" + state.violations
+                                    + " frozenTicks=" + state.tracker.getFrozenTicks()
+                                    + " fallDistance=" + player.getFallDistance()
+                                    + " delta=(" + deltaX + "," + deltaY + "," + deltaZ + ")"
+                    );
+                }
+            }
+
+            state.lastX = x;
+            state.lastY = y;
+            state.lastZ = z;
+            state.lastSampleNanos = nowNanos;
+        }
+    }
+
+    private boolean isEligible(Player player) {
+        GameMode mode = player.getGameMode();
+
+        if (ignoreCreative && mode == GameMode.CREATIVE) {
+            return false;
+        }
+        if (ignoreSpectator && mode == GameMode.SPECTATOR) {
+            return false;
+        }
+        if (player.isDead() || player.isSleeping()) {
+            return false;
+        }
+        if (ignoreFlightAllowed && (player.getAllowFlight() || player.isFlying())) {
+            return false;
+        }
+        if (ignoreGliding && player.isGliding()) {
+            return false;
+        }
+        if (ignoreSwimming && player.isSwimming()) {
+            return false;
+        }
+        if (ignoreRiptiding && player.isRiptiding()) {
+            return false;
+        }
+        if (ignoreVehicles && player.isInsideVehicle()) {
+            return false;
+        }
+        if (ignoreLiquids && (player.isInWater() || player.isInLava())) {
+            return false;
+        }
+        if (ignorePowderedSnow && player.isInPowderedSnow()) {
+            return false;
+        }
+        if (ignoreClimbing && player.isClimbing()) {
+            return false;
+        }
+        if (ignoreNoGravity && !player.hasGravity()) {
+            return false;
+        }
+        if (ignoreLevitation && player.hasPotionEffect(PotionEffectType.LEVITATION)) {
+            return false;
+        }
+        if (ignoreSlowFalling && player.hasPotionEffect(PotionEffectType.SLOW_FALLING)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private SupportResult findSupport(Player player) {
+        BoundingBox box = player.getBoundingBox();
+        World world = player.getWorld();
+        double feetY = box.getMinY();
+
+        int minX = floor(box.getMinX() + 1.0E-5);
+        int maxX = floor(box.getMaxX() - 1.0E-5);
+        int minZ = floor(box.getMinZ() + 1.0E-5);
+        int maxZ = floor(box.getMaxZ() - 1.0E-5);
+
+        int minY = floor(feetY - supportTolerance);
+        int maxY = floor(feetY + supportSurfaceEpsilon);
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return SupportResult.UNKNOWN;
+                }
+
+                for (int y = minY; y <= maxY; y++) {
+                    if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                        continue;
+                    }
+
+                    Block block = world.getBlockAt(x, y, z);
+
+                    for (BoundingBox local : block.getCollisionShape().getBoundingBoxes()) {
+                        double topY = y + local.getMaxY();
+
+                        if (topY < feetY - supportTolerance
+                                || topY > feetY + supportSurfaceEpsilon) {
+                            continue;
+                        }
+
+                        boolean overlapX = x + local.getMaxX() > box.getMinX()
+                                && x + local.getMinX() < box.getMaxX();
+                        boolean overlapZ = z + local.getMaxZ() > box.getMinZ()
+                                && z + local.getMinZ() < box.getMaxZ();
+
+                        if (overlapX && overlapZ) {
+                            return SupportResult.SUPPORTED;
+                        }
+                    }
+                }
+            }
+        }
+
+        return SupportResult.UNSUPPORTED;
+    }
+
+    private boolean touchesSpecialBlock(Player player) {
+        BoundingBox box = player.getBoundingBox();
+        World world = player.getWorld();
+
+        int minX = floor(box.getMinX() + 1.0E-5);
+        int maxX = floor(box.getMaxX() - 1.0E-5);
+        int minY = floor(box.getMinY() + 1.0E-5);
+        int maxY = floor(box.getMaxY() - 1.0E-5);
+        int minZ = floor(box.getMinZ() + 1.0E-5);
+        int maxZ = floor(box.getMaxZ() - 1.0E-5);
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                        continue;
+                    }
+                    if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                        return true;
+                    }
+
+                    Block block = world.getBlockAt(x, y, z);
+
+                    if (block.isLiquid()) {
+                        return true;
+                    }
+
+                    if (block.getBlockData() instanceof Waterlogged waterlogged
+                            && waterlogged.isWaterlogged()) {
+                        return true;
+                    }
+
+                    String type = block.getType().name();
+                    if (type.equals("COBWEB")
+                            || type.equals("SCAFFOLDING")
+                            || type.equals("BUBBLE_COLUMN")
+                            || type.equals("HONEY_BLOCK")
+                            || type.equals("SLIME_BLOCK")
+                            || type.equals("SWEET_BERRY_BUSH")
+                            || type.equals("POWDER_SNOW")
+                            || type.equals("NETHER_PORTAL")
+                            || type.equals("END_PORTAL")
+                            || type.equals("END_GATEWAY")
+                            || type.endsWith("_LADDER")
+                            || type.endsWith("_VINES")
+                            || type.equals("VINE")) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void resetMovementState(Player player, PlayerState state) {
+        state.tracker.reset();
+        state.airborneTicks = 0;
+        state.lastX = player.getX();
+        state.lastY = player.getY();
+        state.lastZ = player.getZ();
+        state.lastSampleNanos = System.nanoTime();
     }
 
     private AirStuckEvidenceTracker newTracker() {
         return new AirStuckEvidenceTracker(
-                minimumSamples,
-                verticalDeltaEpsilon,
-                minimumHorizontalDelta
+                minimumStillTicks,
+                verticalEpsilon,
+                horizontalMotionThreshold,
+                fullStationaryDistance,
+                downwardEvidenceDelta,
+                repeatFlagIntervalTicks
         );
     }
 
-    private boolean isEligible(Player player) {
-        GameMode gameMode = player.getGameMode();
+    private static double nonNegative(ConfigurationSection section, String path, double fallback) {
+        double value = section.getDouble(path, fallback);
+        return Double.isFinite(value) && value >= 0.0 ? value : fallback;
+    }
 
-        if (gameMode == GameMode.CREATIVE || gameMode == GameMode.SPECTATOR) {
-            return false;
+    private static boolean bool(ConfigurationSection section, String path, boolean fallback) {
+        return section == null ? fallback : section.getBoolean(path, fallback);
+    }
+
+    private static int floor(double value) {
+        return (int) Math.floor(value);
+    }
+
+    private enum SupportResult {
+        SUPPORTED,
+        UNSUPPORTED,
+        UNKNOWN
+    }
+
+    private static final class PlayerState {
+        private final AirStuckEvidenceTracker tracker;
+        private UUID worldId;
+        private double lastX;
+        private double lastY;
+        private double lastZ;
+        private long lastSampleNanos;
+        private int graceTicks;
+        private int airborneTicks;
+        private int violations;
+
+        private PlayerState(Player player, AirStuckEvidenceTracker tracker) {
+            this.tracker = tracker;
+            this.worldId = player.getWorld().getUID();
+            this.lastX = player.getX();
+            this.lastY = player.getY();
+            this.lastZ = player.getZ();
+            this.lastSampleNanos = System.nanoTime();
         }
-
-        if (player.isDead()
-                || player.getAllowFlight()
-                || player.isFlying()
-                || player.isGliding()
-                || player.isSwimming()
-                || player.isRiptiding()
-                || player.isInsideVehicle()
-                || player.isInWater()
-                || player.isInLava()
-                || !player.hasGravity()) {
-            return false;
-        }
-
-        // These effects intentionally make the sample inconclusive for now.
-        // A later physics model can account for their exact motion instead.
-        return !player.hasPotionEffect(PotionEffectType.LEVITATION)
-                && !player.hasPotionEffect(PotionEffectType.SLOW_FALLING);
     }
 }
