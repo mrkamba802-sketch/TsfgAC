@@ -34,7 +34,7 @@ Slime and honey blocks are treated as mitigation contexts to favor avoiding fals
 
 ## Important limits
 
-Neither check proves cheating on its own. Validate on a staging server with ordinary jumps, falling, knockback, explosions, fluids, ladders, scaffolding, webs, vehicles, elytra, riptide, potion effects, teleportation, world changes, chunk edges, high load, wind charges, and plugins that modify player velocity or position.
+Neither check proves cheating on its own. Validate on a staging server with ordinary jumps, falling, knockback, explosions, fluids, ladders, scaffolding, webs, vehicles, elytra, riptide, potion effects, teleportation, world changes, chunk edges, high load, and plugins that modify player velocity or position.
 
 ## Version policy
 
