@@ -153,7 +153,7 @@ checks:
 
     # A confirmed bypass is rolled back to the last safe position.
     setback-enabled: true
-    alert-cooldown-ms: 3000
+    # Alert pacing is configured globally under alerts.cooldown-seconds.
 
     # Teleports/velocity changes and very large discontinuities are inconclusive.
     maximum-movement-distance: 12.0
@@ -209,8 +209,9 @@ checks:
     maximum-impulse-speed: 2.0
     impulse-model-ticks: 12
 
-    # Require consistent excess movement over multiple server ticks.
-    required-suspicious-ticks: 4
+    # Wait through initial sprint momentum, then require consistent excess
+    # movement over multiple server ticks before interrupting food use.
+    required-suspicious-ticks: 5
     minimum-food-use-ticks: 28
     fast-use-retry-lock-ticks: 10
     alert-cooldown-ms: 3000
