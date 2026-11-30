@@ -217,6 +217,8 @@ public final class NoSlowCheck implements Listener {
         state.suspicious = false;
         state.suspiciousTicks = 0;
         state.legitimateTicks = 0;
+        state.suspicionHoldTicks = 0;
+        state.useBlockedUntilTick = 0L;
 
         Vector impulse = event.getVelocity();
         double x = impulse.getX();
@@ -435,14 +437,21 @@ public final class NoSlowCheck implements Listener {
             boolean inWater = player.isInWater() || player.isSwimming();
             double friction = horizontalFriction(player, inWater);
             double effectiveFriction = Math.pow(friction, elapsedTicks);
-            double predictedX = state.coastVelocityX * effectiveFriction;
-            double predictedZ = state.coastVelocityZ * effectiveFriction;
+            // Movement is averaged over the elapsed interval. Predict the
+            // average of each friction-decayed coast tick, not only its final
+            // (slowest) velocity, so low-TPS samples do not false-flag.
+            double averageFriction = friction >= 0.999
+                    ? effectiveFriction
+                    : friction * (1.0 - effectiveFriction)
+                            / (elapsedTicks * (1.0 - friction));
+            double predictedX = state.coastVelocityX * averageFriction;
+            double predictedZ = state.coastVelocityZ * averageFriction;
             double predictedSpeed = Math.hypot(predictedX, predictedZ);
             // Only pre-existing momentum may contribute to the coast allowance.
             // Never learn movement performed while using the item, otherwise a
             // NoSlow client can feed its own excessive speed back into the model.
-            state.coastVelocityX = predictedX;
-            state.coastVelocityZ = predictedZ;
+            state.coastVelocityX *= effectiveFriction;
+            state.coastVelocityZ *= effectiveFriction;
 
             double allowedInput = movementSpeedAttribute(player)
                     * VANILLA_SPEED_TO_BLOCKS_PER_TICK
