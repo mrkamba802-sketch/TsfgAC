@@ -67,7 +67,7 @@ AirStuck consumes PacketEvents' player-flying packet family and combines queued 
 
 NoFall inspects repeated client-reported `onGround=true` claims during a server-observed fall. A flag requires sufficient downward travel, consecutive claims on separate server ticks, and no server-side collision support at the reported packet position.
 
-The check has exemptions for legitimate movement and fall-mitigation contexts, including water/liquids, cobwebs, slime blocks, honey blocks, beds, hay blocks, powder snow, scaffolding, slow falling, levitation, vehicles, gliding, riptide, teleportation, and velocity events. Wind Charge use receives a configurable grace period; actual velocity changes also reset the fall evidence.
+The check has exemptions for legitimate movement and fall-mitigation contexts, including water/liquids, cobwebs, slime blocks, honey blocks, beds, hay blocks, powder snow, scaffolding, slow falling, levitation, vehicles, gliding, riptide, teleportation, and velocity events. Server-side velocity changes receive a configurable grace period and reset fall evidence.
 
 This is still a heuristic, not a proof of cheating. NoFall only produces staff alerts and does not cancel movement or apply punishments.
 
