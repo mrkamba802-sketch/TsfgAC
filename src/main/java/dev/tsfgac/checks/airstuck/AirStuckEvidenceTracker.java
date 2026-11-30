@@ -43,7 +43,7 @@ public final class AirStuckEvidenceTracker {
      * @param deltaX horizontal X displacement
      * @param deltaY vertical displacement
      * @param deltaZ horizontal Z displacement
-     * @param onGround whether the server currently considers the player grounded
+     * @param hasFallDistanceEvidence whether the server has recorded a non-zero fall distance
      * @param eligible whether the caller has ruled out known exempt states
      * @return the qualifying sample count once, when a candidate is first reached
      */
@@ -51,10 +51,10 @@ public final class AirStuckEvidenceTracker {
             double deltaX,
             double deltaY,
             double deltaZ,
-            boolean onGround,
+            boolean hasFallDistanceEvidence,
             boolean eligible
     ) {
-        if (!eligible || onGround
+        if (!eligible || !hasFallDistanceEvidence
                 || !Double.isFinite(deltaX)
                 || !Double.isFinite(deltaY)
                 || !Double.isFinite(deltaZ)) {
