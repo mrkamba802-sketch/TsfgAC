@@ -63,7 +63,7 @@ Each occurrence is delivered separately in order. With the default 3-second inte
 
 ### AirStuck
 
-AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. It is an experimental heuristic and only emits staff alerts.
+AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. On a confirmed flag, it can return the player to the last server-confirmed grounded position from the current jump. It is an experimental heuristic; test the setback setting on a staging server.
 
 ### NoFall
 
