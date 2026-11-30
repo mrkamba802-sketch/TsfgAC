@@ -60,6 +60,7 @@ public final class NoSlowCheck implements Listener {
     private final double baseAllowance;
     private final double sprintAllowanceMultiplier;
     private final double airborneAllowanceMultiplier;
+    private final double iceExtraAllowance;
     private final double waterAllowanceMultiplier;
     private final double waterCurrentAllowance;
     private final double waterEfficiencyAllowanceMultiplier;
@@ -109,6 +110,11 @@ public final class NoSlowCheck implements Listener {
         );
         this.airborneAllowanceMultiplier = positive(
                 config, "airborne-allowance-multiplier", 1.20
+        );
+        // A very small additive margin prevents occasional ice-friction
+        // sampling jitter from flagging legitimate item use on slippery blocks.
+        this.iceExtraAllowance = bounded(
+                config, "ice-extra-allowance", 0.008, 0.0, 0.020
         );
         // Keep the water envelope tighter by default, and clamp old configs
         // that still contain the former permissive 1.15 value.
@@ -510,6 +516,9 @@ public final class NoSlowCheck implements Listener {
                 allowedInput *= airborneAllowanceMultiplier;
             }
             allowedInput += baseAllowance;
+            if (!inWater && player.isOnGround() && isOnIceSurface(player)) {
+                allowedInput += iceExtraAllowance;
+            }
 
             // Compare total speed against retained momentum plus the small
             // amount of new input permitted while the item is active.
@@ -651,6 +660,17 @@ public final class NoSlowCheck implements Listener {
 
         // Vanilla applies horizontal drag after the block's slipperiness.
         return 0.91 * slipperiness;
+    }
+
+    private boolean isOnIceSurface(Player player) {
+        Material ground = player.getLocation().clone()
+                .subtract(0.0, 0.05, 0.0)
+                .getBlock()
+                .getType();
+        return ground == Material.ICE
+                || ground == Material.FROSTED_ICE
+                || ground == Material.PACKED_ICE
+                || ground == Material.BLUE_ICE;
     }
 
     private double waterMovementEfficiency(Player player) {
