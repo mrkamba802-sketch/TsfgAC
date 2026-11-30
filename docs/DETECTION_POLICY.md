@@ -28,7 +28,7 @@ It is a narrow experimental heuristic and only sends staff alerts. It is not a f
 
 NoFall consumes PacketEvents movement packets and inspects the client-supplied `onGround` bit while the player has accumulated enough downward travel. A candidate requires repeated claims on distinct server ticks while exact server collision geometry reports no support at the packet-reported position.
 
-The check resets fall evidence on real collision support, upward motion, world changes, teleportation, respawn, velocity changes, and uncertain/unloaded collision context. It ignores configured movement states and mitigation contexts, including liquids/water, cobwebs, slime blocks, honey blocks, hay blocks, beds, powder snow, scaffolding, bubble columns, sweet berry bushes, levitation, slow falling, vehicles, gliding, swimming, riptide, and wind-charge/velocity grace periods.
+The check resets fall evidence on real collision support, upward motion, world changes, teleportation, respawn, velocity changes, and uncertain/unloaded collision context. It ignores configured movement states and mitigation contexts, including liquids/water, cobwebs, slime blocks, honey blocks, hay blocks, beds, powder snow, scaffolding, bubble columns, sweet berry bushes, levitation, slow falling, vehicles, gliding, swimming, riptide, and server-side velocity grace periods.
 
 Slime and honey blocks are treated as mitigation contexts to favor avoiding false positives; this may intentionally miss some edge cases. The check is heuristic and only produces staff alerts. It does not cancel movement or apply automatic punishments.
 
