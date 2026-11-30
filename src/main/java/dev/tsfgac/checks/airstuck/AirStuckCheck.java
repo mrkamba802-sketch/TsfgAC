@@ -5,11 +5,13 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.Waterlogged;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
@@ -66,6 +68,7 @@ public final class AirStuckCheck implements PacketCheck {
     private final boolean ignoreNoGravity;
     private final boolean ignoreSpecialBlocks;
     private final boolean debug;
+    private final boolean returnToJumpOrigin;
 
     private final Map<UUID, PlayerState> players = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<MovementPacketSample> packetSamples =
@@ -130,6 +133,9 @@ public final class AirStuckCheck implements PacketCheck {
 
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
         this.debug = bool(debugSection, "enabled", false);
+
+        ConfigurationSection punishment = config.getConfigurationSection("punishment");
+        this.returnToJumpOrigin = bool(punishment, "return-to-jump-origin", true);
     }
 
     /**
@@ -205,10 +211,18 @@ public final class AirStuckCheck implements PacketCheck {
 
     public void grantTeleportGrace(Player player) {
         grantGrace(player, teleportGraceTicks);
+        PlayerState state = players.get(player.getUniqueId());
+        if (state != null) {
+            state.lastGroundedLocation = null;
+        }
     }
 
     public void grantRespawnGrace(Player player) {
         grantGrace(player, respawnGraceTicks);
+        PlayerState state = players.get(player.getUniqueId());
+        if (state != null) {
+            state.lastGroundedLocation = null;
+        }
     }
 
     public void remove(Player player) {
@@ -276,6 +290,11 @@ public final class AirStuckCheck implements PacketCheck {
 
             SupportResult support = findSupport(player);
             if (support != SupportResult.UNSUPPORTED) {
+                // Save the last server-confirmed support position. This is the launch
+                // point to return to if the player later freezes in mid-air.
+                if (support == SupportResult.SUPPORTED) {
+                    state.lastGroundedLocation = player.getLocation().clone();
+                }
                 // Supported or unknown (e.g. unloaded neighboring chunk): no evidence.
                 resetMovementState(player, state);
                 continue;
@@ -327,6 +346,17 @@ public final class AirStuckCheck implements PacketCheck {
             if (candidate) {
                 state.violations++;
                 alerts.alert(player, checkName, state.violations);
+
+                Location launchPosition = state.lastGroundedLocation;
+                if (returnToJumpOrigin
+                        && launchPosition != null
+                        && launchPosition.getWorld() != null
+                        && launchPosition.getWorld().getUID().equals(player.getWorld().getUID())) {
+                    player.teleport(
+                            launchPosition.clone(),
+                            PlayerTeleportEvent.TeleportCause.PLUGIN
+                    );
+                }
 
                 if (debug) {
                     plugin.getLogger().info(
@@ -593,6 +623,7 @@ public final class AirStuckCheck implements PacketCheck {
         private double lastY;
         private double lastZ;
         private long lastSampleNanos;
+        private Location lastGroundedLocation;
         private int graceTicks;
         private int airborneTicks;
         private int violations;
