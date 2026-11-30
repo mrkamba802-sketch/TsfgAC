@@ -58,7 +58,6 @@ public final class NoFallCheck implements PacketCheck {
     private final int minimumAirborneTicks;
     private final int requiredGroundClaims;
     private final int velocityGraceTicks;
-    private final int windChargeGraceTicks;
     private final int teleportGraceTicks;
     private final double supportTolerance;
     private final double supportSurfaceEpsilon;
@@ -103,7 +102,6 @@ public final class NoFallCheck implements PacketCheck {
         this.minimumAirborneTicks = Math.max(2, config.getInt("minimum-airborne-ticks", 5));
         this.requiredGroundClaims = Math.max(2, config.getInt("required-ground-claims", 2));
         this.velocityGraceTicks = Math.max(0, config.getInt("grace-after-velocity-ticks", 12));
-        this.windChargeGraceTicks = Math.max(0, config.getInt("wind-charge-grace-ticks", 30));
         this.teleportGraceTicks = Math.max(0, config.getInt("grace-after-teleport-ticks", 20));
         this.supportTolerance = nonNegative(config, "support-tolerance", 0.10);
         this.supportSurfaceEpsilon = nonNegative(config, "support-surface-epsilon", 0.025);
@@ -207,10 +205,6 @@ public final class NoFallCheck implements PacketCheck {
 
     public void grantVelocityGrace(Player player) {
         grantGrace(player, velocityGraceTicks);
-    }
-
-    public void grantWindChargeGrace(Player player) {
-        grantGrace(player, windChargeGraceTicks);
     }
 
     public void grantTeleportGrace(Player player) {
