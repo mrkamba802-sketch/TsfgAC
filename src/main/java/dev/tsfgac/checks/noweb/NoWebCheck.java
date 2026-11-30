@@ -26,38 +26,40 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Detects excessive movement while a player's bounding box traverses cobwebs.
+ * Detects movement that is too fast for a player's bounding box to traverse
+ * cobwebs. A confirmed violation is rolled back to the last safe position.
  *
- * Uses server-side PlayerMoveEvent positions and interpolates the swept player
- * box so a fast pass through a web cannot be missed just because the player
- * ended the movement packet outside the block.
- *
- * Speed effects are accounted for through the effective movement-speed
- * attribute, which includes vanilla Speed potion modifiers of any amplifier.
- * Teleports and externally applied velocity get short grace periods.
+ * Only server-side movement events and world collision state are used.
+ * Speed potion levels and other legitimate modifiers are reflected by the
+ * effective movement-speed attribute.
  */
 public final class NoWebCheck implements Listener {
 
     private static final double WEB_HORIZONTAL_FACTOR = 0.25;
     private static final double VANILLA_SPEED_TO_BLOCKS_PER_TICK = 2.16;
     private static final double DEFAULT_MOVEMENT_SPEED = 0.1;
-    private static final int MAX_INTERPOLATION_STEPS = 96;
+    private static final int MAX_INTERPOLATION_STEPS = 128;
+    private static final double BOX_EDGE_MARGIN = 0.025;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
     private final String checkName;
 
     private final double horizontalToleranceMultiplier;
+    private final double entryToleranceMultiplier;
     private final double horizontalAllowance;
     private final double verticalLimit;
     private final double severeMultiplier;
     private final double severeMinimumDistance;
+    private final double minimumWebTraversalFraction;
     private final double maximumMovementDistance;
     private final int requiredSuspiciousSamples;
     private final long velocityGraceNanos;
     private final long teleportGraceNanos;
     private final long minimumEvidenceIntervalNanos;
     private final long maximumEvidenceGapNanos;
+    private final long alertCooldownNanos;
+    private final boolean setbackEnabled;
 
     private final boolean ignoreCreative;
     private final boolean ignoreSpectator;
@@ -72,6 +74,7 @@ public final class NoWebCheck implements Listener {
     private final boolean ignoreNoGravity;
     private final boolean debug;
 
+    // PlayerMoveEvent and all lifecycle events are handled on the server thread.
     private final Map<UUID, PlayerState> players = new HashMap<>();
 
     public NoWebCheck(
@@ -86,22 +89,35 @@ public final class NoWebCheck implements Listener {
         this.horizontalToleranceMultiplier = positive(
                 config, "horizontal-tolerance-multiplier", 1.25
         );
+        this.entryToleranceMultiplier = positive(
+                config, "entry-tolerance-multiplier", 2.2
+        );
         this.horizontalAllowance = nonNegative(config, "horizontal-allowance", 0.035);
-        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.16);
+        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.28);
         this.severeMultiplier = positive(config, "severe-multiplier", 2.75);
-        this.severeMinimumDistance = positive(config, "severe-minimum-web-distance", 0.60);
-        this.maximumMovementDistance = positive(config, "maximum-movement-distance", 8.0);
+        this.severeMinimumDistance = positive(
+                config, "severe-minimum-web-distance", 0.60
+        );
+        this.minimumWebTraversalFraction = Math.min(
+                0.95,
+                positive(config, "minimum-web-traversal-fraction", 0.15)
+        );
+        this.maximumMovementDistance = positive(
+                config, "maximum-movement-distance", 12.0
+        );
         this.requiredSuspiciousSamples = Math.max(
                 2, config.getInt("required-suspicious-samples", 2)
         );
-        this.velocityGraceNanos = millis(config, "velocity-grace-ms", 400L);
-        this.teleportGraceNanos = millis(config, "teleport-grace-ms", 900L);
+        this.velocityGraceNanos = millis(config, "velocity-grace-ms", 500L);
+        this.teleportGraceNanos = millis(config, "teleport-grace-ms", 1_000L);
         this.minimumEvidenceIntervalNanos = millis(
                 config, "minimum-evidence-interval-ms", 35L
         );
         this.maximumEvidenceGapNanos = millis(
                 config, "maximum-evidence-gap-ms", 350L
         );
+        this.alertCooldownNanos = millis(config, "alert-cooldown-ms", 3_000L);
+        this.setbackEnabled = bool(config, "setback-enabled", true);
 
         ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
         this.ignoreCreative = bool(exemptions, "creative", true);
@@ -120,35 +136,51 @@ public final class NoWebCheck implements Listener {
         this.debug = bool(debugSection, "enabled", false);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
+        // Teleports (including pearl teleports) are handled separately.
         if (event instanceof PlayerTeleportEvent) {
             return;
         }
 
         Location from = event.getFrom();
         Location to = event.getTo();
+        Player player = event.getPlayer();
+
         if (to == null
                 || from.getWorld() == null
                 || to.getWorld() == null
                 || !from.getWorld().getUID().equals(to.getWorld().getUID())) {
-            reset(event.getPlayer());
+            reset(player);
             return;
         }
 
-        Player player = event.getPlayer();
         PlayerState state = players.computeIfAbsent(
                 player.getUniqueId(), ignored -> new PlayerState()
         );
 
+        if (!event.hasChangedPosition()) {
+            // Looking around while standing still is not NoWeb evidence.
+            state.resetPass();
+            alerts.clearPending(player, checkName);
+            return;
+        }
+
+        if (state.lastSafeLocation == null
+                && locationWebResult(player, from) == WebPointResult.OUTSIDE) {
+            state.lastSafeLocation = from.clone();
+        }
+
         if (!isEligible(player)) {
             state.resetPass();
+            alerts.clearPending(player, checkName);
             return;
         }
 
         long now = System.nanoTime();
         if (now < state.graceUntilNanos) {
             state.resetPass();
+            alerts.clearPending(player, checkName);
             return;
         }
 
@@ -159,13 +191,16 @@ public final class NoWebCheck implements Listener {
         double totalDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
         if (totalDistance < 1.0E-5) {
+            state.resetPass();
+            alerts.clearPending(player, checkName);
             return;
         }
 
-        // Very large discontinuities are inconclusive (teleport/plugin correction,
-        // lag spike, or a movement path too large to interpolate safely).
+        // Extremely large discontinuities are inconclusive; normal pearl and
+        // plugin teleports are separately covered by PlayerTeleportEvent.
         if (totalDistance > maximumMovementDistance) {
             state.resetPass();
+            alerts.clearPending(player, checkName);
             return;
         }
 
@@ -177,19 +212,32 @@ public final class NoWebCheck implements Listener {
 
         if (traversal.fraction() <= 0.0) {
             state.resetPass();
+            state.lastSafeLocation = to.clone();
+            alerts.clearPending(player, checkName);
+            return;
+        }
+
+        WebPointResult destinationWeb = locationWebResult(player, to);
+        if (traversal.fraction() < minimumWebTraversalFraction) {
+            state.resetPass();
+            if (destinationWeb == WebPointResult.OUTSIDE) {
+                state.lastSafeLocation = to.clone();
+            }
+            alerts.clearPending(player, checkName);
             return;
         }
 
         double horizontalInWeb = horizontalDistance * traversal.fraction();
         double verticalInWeb = Math.abs(dy) * traversal.fraction();
 
-        double maximumHorizontal = maximumHorizontalInWeb(player);
-        boolean horizontalViolation = horizontalInWeb
-                > maximumHorizontal;
-        // The first movement segment entering a web may still contain momentum
-        // from the approach. Require the player to already be in the web, or for
-        // most of the swept path to be web-covered, before using vertical speed.
-        boolean verticalEvidenceMature = state.wasInWeb || traversal.fraction() >= 0.45;
+        // Momentum on the first boundary-crossing segment is expected. Use a
+        // larger allowance there, then a strict threshold once already in web.
+        double entryMultiplier = state.wasInWeb ? 1.0 : entryToleranceMultiplier;
+        double maximumHorizontal = maximumHorizontalInWeb(player) * entryMultiplier;
+
+        boolean horizontalViolation = horizontalInWeb > maximumHorizontal;
+        boolean verticalEvidenceMature =
+                state.wasInWeb || traversal.fraction() >= 0.55;
         boolean verticalViolation = verticalEvidenceMature
                 && verticalInWeb > verticalLimit;
 
@@ -205,6 +253,7 @@ public final class NoWebCheck implements Listener {
         if (!suspicious) {
             state.suspiciousSamples = 0;
             state.lastEvidenceNanos = 0L;
+            alerts.clearPending(player, checkName);
             return;
         }
 
@@ -223,10 +272,24 @@ public final class NoWebCheck implements Listener {
             return;
         }
 
-        state.violations++;
-        alerts.alert(player, checkName, state.violations);
+        // Setback is applied on every confirmed excessive movement, even while
+        // alert cooldown is active. Thus an active bypass cannot walk through
+        // the web just because its chat alert is rate-limited.
+        Location rollback = findRollbackLocation(player, state, from);
+        if (setbackEnabled && rollback != null) {
+            event.setTo(rollback.clone());
+            state.lastSafeLocation = rollback.clone();
+        }
+
         state.suspiciousSamples = 0;
         state.lastEvidenceNanos = 0L;
+        state.wasInWeb = false;
+
+        if (now - state.lastAlertNanos >= alertCooldownNanos) {
+            state.violations++;
+            alerts.alert(player, checkName, state.violations);
+            state.lastAlertNanos = now;
+        }
 
         if (debug) {
             plugin.getLogger().info(
@@ -238,8 +301,32 @@ public final class NoWebCheck implements Listener {
                             + " verticalInWeb=" + verticalInWeb
                             + " maxHorizontal=" + maximumHorizontal
                             + " movementAttribute=" + movementSpeedAttribute(player)
+                            + " setback=" + (setbackEnabled && rollback != null)
             );
         }
+    }
+
+    private Location findRollbackLocation(
+            Player player,
+            PlayerState state,
+            Location from
+    ) {
+        Location safe = state.lastSafeLocation;
+        if (safe != null
+                && safe.getWorld() != null
+                && safe.getWorld().getUID().equals(player.getWorld().getUID())
+                && locationWebResult(player, safe) == WebPointResult.OUTSIDE) {
+            return safe.clone();
+        }
+
+        // If the player joined or was teleported into a web, the check may not
+        // have a previous safe point yet. In that case, only move back to the
+        // start of this attempted movement; do not guess another location.
+        if (locationWebResult(player, from) == WebPointResult.OUTSIDE) {
+            return from.clone();
+        }
+
+        return null;
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -248,7 +335,9 @@ public final class NoWebCheck implements Listener {
                 event.getPlayer().getUniqueId(), ignored -> new PlayerState()
         );
         state.resetPass();
+        state.lastSafeLocation = null;
         state.graceUntilNanos = System.nanoTime() + teleportGraceNanos;
+        alerts.clearPending(event.getPlayer(), checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -258,6 +347,7 @@ public final class NoWebCheck implements Listener {
         );
         state.resetPass();
         state.graceUntilNanos = System.nanoTime() + velocityGraceNanos;
+        alerts.clearPending(event.getPlayer(), checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -283,12 +373,12 @@ public final class NoWebCheck implements Listener {
         BoundingBox current = player.getBoundingBox();
         Location currentLocation = player.getLocation();
 
-        double minOffsetX = current.getMinX() - currentLocation.getX();
-        double maxOffsetX = current.getMaxX() - currentLocation.getX();
-        double minOffsetY = current.getMinY() - currentLocation.getY();
-        double maxOffsetY = current.getMaxY() - currentLocation.getY();
-        double minOffsetZ = current.getMinZ() - currentLocation.getZ();
-        double maxOffsetZ = current.getMaxZ() - currentLocation.getZ();
+        double minOffsetX = current.getMinX() - currentLocation.getX() + BOX_EDGE_MARGIN;
+        double maxOffsetX = current.getMaxX() - currentLocation.getX() - BOX_EDGE_MARGIN;
+        double minOffsetY = current.getMinY() - currentLocation.getY() + BOX_EDGE_MARGIN;
+        double maxOffsetY = current.getMaxY() - currentLocation.getY() - BOX_EDGE_MARGIN;
+        double minOffsetZ = current.getMinZ() - currentLocation.getZ() + BOX_EDGE_MARGIN;
+        double maxOffsetZ = current.getMaxZ() - currentLocation.getZ() - BOX_EDGE_MARGIN;
 
         int steps = Math.max(1, (int) Math.ceil(totalDistance / 0.10));
         if (steps > MAX_INTERPOLATION_STEPS) {
@@ -298,7 +388,7 @@ public final class NoWebCheck implements Listener {
         int inside = 0;
         World world = from.getWorld();
 
-        for (int step = 1; step <= steps; step++) {
+        for (int step = 0; step <= steps; step++) {
             double t = (double) step / steps;
             double x = from.getX() + (to.getX() - from.getX()) * t;
             double y = from.getY() + (to.getY() - from.getY()) * t;
@@ -321,7 +411,29 @@ public final class NoWebCheck implements Listener {
             }
         }
 
-        return new Traversal(true, inside / (double) steps);
+        return new Traversal(true, inside / (double) (steps + 1));
+    }
+
+    private WebPointResult locationWebResult(Player player, Location location) {
+        BoundingBox current = player.getBoundingBox();
+        Location currentLocation = player.getLocation();
+
+        double minOffsetX = current.getMinX() - currentLocation.getX() + BOX_EDGE_MARGIN;
+        double maxOffsetX = current.getMaxX() - currentLocation.getX() - BOX_EDGE_MARGIN;
+        double minOffsetY = current.getMinY() - currentLocation.getY() + BOX_EDGE_MARGIN;
+        double maxOffsetY = current.getMaxY() - currentLocation.getY() - BOX_EDGE_MARGIN;
+        double minOffsetZ = current.getMinZ() - currentLocation.getZ() + BOX_EDGE_MARGIN;
+        double maxOffsetZ = current.getMaxZ() - currentLocation.getZ() - BOX_EDGE_MARGIN;
+
+        return intersectsWeb(
+                location.getWorld(),
+                location.getX() + minOffsetX,
+                location.getY() + minOffsetY,
+                location.getZ() + minOffsetZ,
+                location.getX() + maxOffsetX,
+                location.getY() + maxOffsetY,
+                location.getZ() + maxOffsetZ
+        );
     }
 
     private WebPointResult intersectsWeb(
@@ -370,7 +482,7 @@ public final class NoWebCheck implements Listener {
 
     /**
      * Bukkit's effective attribute includes vanilla Speed potion modifiers for
-     * every amplifier, plus other legitimate attribute modifiers from plugins.
+     * every amplifier, plus legitimate attribute modifiers from server plugins.
      */
     private double movementSpeedAttribute(Player player) {
         AttributeInstance attribute = player.getAttribute(Attribute.MOVEMENT_SPEED);
@@ -400,7 +512,8 @@ public final class NoWebCheck implements Listener {
     }
 
     private void reset(Player player) {
-        PlayerState state = players.get(player.getUniqueId());
+        PlayerState state = players.remove(player.getUniqueId());
+        alerts.clearPending(player, checkName);
         if (state != null) {
             state.resetPass();
         }
@@ -460,7 +573,9 @@ public final class NoWebCheck implements Listener {
         private int suspiciousSamples;
         private long lastEvidenceNanos;
         private long graceUntilNanos;
+        private long lastAlertNanos;
         private boolean wasInWeb;
+        private Location lastSafeLocation;
 
         private void resetPass() {
             suspiciousSamples = 0;
