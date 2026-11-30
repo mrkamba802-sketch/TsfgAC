@@ -115,6 +115,24 @@ public final class AlertManager {
         }
     }
 
+    /**
+     * Drops queued alerts for one check when its evidence becomes legitimate again.
+     * Already delivered alerts cannot be retracted.
+     */
+    public void clearPending(Player target, String checkName) {
+        AlertKey key = new AlertKey(target.getUniqueId(), checkName);
+        AlertState state = states.remove(key);
+        if (state == null) {
+            return;
+        }
+
+        BukkitTask task = state.pendingTask;
+        if (task != null) {
+            task.cancel();
+        }
+        state.pendingViolations.clear();
+    }
+
     public void remove(UUID playerId) {
         states.entrySet().removeIf(entry -> {
             if (!entry.getKey().playerId().equals(playerId)) {
