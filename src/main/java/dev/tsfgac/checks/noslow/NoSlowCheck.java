@@ -12,6 +12,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -27,13 +28,12 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Detects excessive horizontal acceleration while a player is actively using
- * an item. The model predicts retained momentum from the previous movement
- * sample, then allows only a small, configurable amount of new movement input.
+ * Detects excessive horizontal movement while a player actively uses an item.
  *
- * Speed effects are included through the effective movement-speed attribute.
- * Ground friction models ice momentum, while velocity events seed a finite
- * physical impulse model rather than disabling the check for a grace window.
+ * The model predicts retained momentum from the previous movement sample and
+ * permits only a small amount of new movement input. Water has its own wider
+ * movement allowance and drag model, but is still checked. Confirmed suspicion
+ * blocks item consumption until normal movement resumes.
  */
 public final class NoSlowCheck implements Listener {
 
@@ -41,6 +41,7 @@ public final class NoSlowCheck implements Listener {
     private static final double NORMAL_GROUND_SLIPPERINESS = 0.6;
     private static final double ICE_SLIPPERINESS = 0.98;
     private static final double BLUE_ICE_SLIPPERINESS = 0.989;
+    private static final double WATER_FRICTION = 0.80;
     private static final double VANILLA_SPEED_TO_BLOCKS_PER_TICK = 2.16;
     private static final double NANOS_PER_TICK = 50_000_000.0;
 
@@ -53,6 +54,8 @@ public final class NoSlowCheck implements Listener {
     private final double baseAllowance;
     private final double sprintAllowanceMultiplier;
     private final double airborneAllowanceMultiplier;
+    private final double waterAllowanceMultiplier;
+    private final double waterCurrentAllowance;
     private final double maximumSampleMovement;
     private final double maximumImpulseSpeed;
     private final int requiredSuspiciousTicks;
@@ -70,6 +73,7 @@ public final class NoSlowCheck implements Listener {
     private final boolean ignoreClimbing;
     private final boolean ignoreLevitation;
     private final boolean ignoreNoGravity;
+    private final boolean blockEatingWhileSuspicious;
     private final boolean debug;
 
     private final Map<UUID, PlayerState> players = new HashMap<>();
@@ -94,6 +98,12 @@ public final class NoSlowCheck implements Listener {
         );
         this.airborneAllowanceMultiplier = positive(
                 config, "airborne-allowance-multiplier", 1.20
+        );
+        this.waterAllowanceMultiplier = positive(
+                config, "water-allowance-multiplier", 1.75
+        );
+        this.waterCurrentAllowance = nonNegative(
+                config, "water-current-allowance", 0.025
         );
         this.maximumSampleMovement = positive(
                 config, "maximum-sample-movement", 2.5
@@ -122,6 +132,9 @@ public final class NoSlowCheck implements Listener {
         this.ignoreLevitation = bool(exemptions, "levitation", true);
         this.ignoreNoGravity = bool(exemptions, "no-gravity", true);
 
+        this.blockEatingWhileSuspicious = config.getBoolean(
+                "block-eating-while-suspicious", true
+        );
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
         this.debug = bool(debugSection, "enabled", false);
     }
@@ -158,17 +171,14 @@ public final class NoSlowCheck implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
+        Player player = event.getPlayer();
         PlayerState state = players.computeIfAbsent(
-                event.getPlayer().getUniqueId(),
-                ignored -> new PlayerState(event.getPlayer())
+                player.getUniqueId(),
+                ignored -> new PlayerState(player)
         );
-        if (event.getTo() != null) {
-            state.resetAt(event.getTo());
-        } else {
-            state.resetAt(event.getPlayer().getLocation());
-        }
+        clearNoSlowPending(player, state);
+        state.resetAt(event.getTo() == null ? player.getLocation() : event.getTo());
         state.teleportGraceTicks = 2;
-        alerts.clearPending(event.getPlayer(), checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -182,6 +192,11 @@ public final class NoSlowCheck implements Listener {
                 player.getUniqueId(),
                 ignored -> new PlayerState(player)
         );
+
+        clearNoSlowPending(player, state);
+        state.suspicious = false;
+        state.suspiciousTicks = 0;
+        state.legitimateTicks = 0;
 
         Vector impulse = event.getVelocity();
         double x = impulse.getX();
@@ -201,20 +216,19 @@ public final class NoSlowCheck implements Listener {
         state.modelVelocityZ = z;
         state.lastMovementX = x;
         state.lastMovementZ = z;
-        
         state.impulseTicks = impulseModelTicks;
-        alerts.clearPending(player, checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onRespawn(PlayerRespawnEvent event) {
+        Player player = event.getPlayer();
         PlayerState state = players.computeIfAbsent(
-                event.getPlayer().getUniqueId(),
-                ignored -> new PlayerState(event.getPlayer())
+                player.getUniqueId(),
+                ignored -> new PlayerState(player)
         );
+        clearNoSlowPending(player, state);
         state.resetAt(event.getRespawnLocation());
         state.teleportGraceTicks = 2;
-        alerts.clearPending(event.getPlayer(), checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -223,8 +237,21 @@ public final class NoSlowCheck implements Listener {
         PlayerState state = players.computeIfAbsent(
                 player.getUniqueId(), ignored -> new PlayerState(player)
         );
+        clearNoSlowPending(player, state);
         state.resetAt(player.getLocation());
-        alerts.clearPending(player, checkName);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onItemConsume(PlayerItemConsumeEvent event) {
+        if (!blockEatingWhileSuspicious) {
+            return;
+        }
+
+        PlayerState state = players.get(event.getPlayer().getUniqueId());
+        if (state != null && state.suspicious) {
+            // Do not let a confirmed NoSlow player complete eating/drinking.
+            event.setCancelled(true);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -242,8 +269,8 @@ public final class NoSlowCheck implements Listener {
             long now = System.nanoTime();
             if (state.worldId == null
                     || !state.worldId.equals(player.getWorld().getUID())) {
+                clearNoSlowPending(player, state);
                 state.resetAt(location);
-                alerts.clearPending(player, checkName);
                 continue;
             }
 
@@ -257,25 +284,24 @@ public final class NoSlowCheck implements Listener {
 
             if (state.teleportGraceTicks > 0) {
                 state.teleportGraceTicks--;
+                clearNoSlowPending(player, state);
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
                 state.resetUseEvidence();
-                alerts.clearPending(player, checkName);
                 continue;
             }
 
             if (!isEligible(player)) {
+                clearNoSlowPending(player, state);
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
-                
                 state.resetUseEvidence();
-                alerts.clearPending(player, checkName);
                 continue;
             }
 
@@ -283,14 +309,13 @@ public final class NoSlowCheck implements Listener {
                     && !player.getActiveItem().getType().isAir();
 
             if (!usingItem) {
+                clearNoSlowPending(player, state);
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
-                
                 state.resetUseEvidence();
-                alerts.clearPending(player, checkName);
                 if (state.impulseTicks > 0) {
                     state.impulseTicks--;
                 }
@@ -301,10 +326,10 @@ public final class NoSlowCheck implements Listener {
                 // Capture momentum immediately before item-use slowdown starts.
                 state.modelVelocityX = state.lastMovementX;
                 state.modelVelocityZ = state.lastMovementZ;
-                
                 state.wasUsingItem = true;
                 state.suspiciousTicks = 0;
-                state.flaggedThisUse = false;
+                state.legitimateTicks = 0;
+                state.suspicious = false;
                 state.startedWhileSprinting = player.isSprinting();
             }
 
@@ -314,16 +339,18 @@ public final class NoSlowCheck implements Listener {
             if (actualSpeed > maximumSampleMovement && state.impulseTicks <= 0) {
                 // Inconclusive large discontinuity: rebase to the new position,
                 // but discard old momentum so it cannot become a free allowance.
+                clearNoSlowPending(player, state);
                 state.sample(location, now);
                 state.lastMovementX = 0.0;
                 state.lastMovementZ = 0.0;
                 state.modelVelocityX = 0.0;
                 state.modelVelocityZ = 0.0;
                 state.resetUseEvidence();
-                alerts.clearPending(player, checkName);
                 continue;
             }
-            double friction = horizontalFriction(player);
+
+            boolean inWater = player.isInWater() || player.isSwimming();
+            double friction = horizontalFriction(player, inWater);
             double effectiveFriction = Math.pow(friction, elapsedTicks);
             double predictedX = state.modelVelocityX * effectiveFriction;
             double predictedZ = state.modelVelocityZ * effectiveFriction;
@@ -334,31 +361,50 @@ public final class NoSlowCheck implements Listener {
                     * slowdownFactor
                     * movementToleranceMultiplier;
 
+            if (inWater) {
+                // Water currents and swimming acceleration are allowed for,
+                // but the item-use slowdown is still enforced.
+                allowedInput = allowedInput * waterAllowanceMultiplier
+                        + waterCurrentAllowance;
+                if (player.hasPotionEffect(PotionEffectType.DOLPHINS_GRACE)) {
+                    allowedInput *= 1.5;
+                }
+            }
+
             if (player.isSprinting() || state.startedWhileSprinting) {
                 allowedInput *= sprintAllowanceMultiplier;
             }
-            if (!player.isOnGround() || player.isJumping()) {
+            if (!inWater && (!player.isOnGround() || player.isJumping())) {
                 allowedInput *= airborneAllowanceMultiplier;
             }
             allowedInput = (allowedInput + baseAllowance) * elapsedTicks;
 
-            // Compare total speed against the physically retained momentum plus
-            // the small amount of new input allowed while the item is active.
-            // Slowing down or coming to a stop is never a violation.
+            // Compare total speed against retained momentum plus the small
+            // amount of new input permitted while the item is active.
             boolean tooFast = actualSpeed > predictedSpeed + allowedInput;
 
             if (tooFast) {
                 state.suspiciousTicks++;
+                state.legitimateTicks = 0;
             } else {
                 state.suspiciousTicks = 0;
+                if (state.suspicious) {
+                    state.legitimateTicks++;
+                    // Two consecutive legitimate samples are enough to end
+                    // suspicion and cancel any alerts that have not been sent.
+                    if (state.legitimateTicks >= 2) {
+                        state.suspicious = false;
+                        state.legitimateTicks = 0;
+                        clearNoSlowPending(player, state);
+                    }
+                }
             }
 
-            if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks
-                    && !state.flaggedThisUse) {
-                state.flaggedThisUse = true;
-                state.violations++;
-
-                if (now - state.lastAlertNanos >= alertCooldownNanos) {
+            if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks) {
+                state.suspicious = true;
+                if (state.lastAlertNanos == 0L
+                        || now - state.lastAlertNanos >= alertCooldownNanos) {
+                    state.violations++;
                     alerts.alert(player, checkName, state.violations);
                     state.lastAlertNanos = now;
                 }
@@ -374,6 +420,7 @@ public final class NoSlowCheck implements Listener {
                                     + " speedAttribute=" + movementSpeedAttribute(player)
                                     + " sprint=" + player.isSprinting()
                                     + " airborne=" + !player.isOnGround()
+                                    + " water=" + inWater
                                     + " impulseTicks=" + state.impulseTicks
                                     + " surfaceFriction=" + friction
                     );
@@ -381,8 +428,7 @@ public final class NoSlowCheck implements Listener {
             }
 
             // Never feed an excessive speed sample back into the momentum
-            // model. Clamp it to the predicted momentum plus allowed slow input,
-            // preventing a sustained NoSlow speed from legitimizing itself.
+            // model. Clamp it so sustained NoSlow speed cannot legitimize itself.
             if (tooFast && actualSpeed > 1.0E-6) {
                 double clampedSpeed = predictedSpeed + allowedInput;
                 double scale = Math.min(1.0, clampedSpeed / actualSpeed);
@@ -393,7 +439,6 @@ public final class NoSlowCheck implements Listener {
                 state.modelVelocityZ = dz;
             }
 
-            
             state.sample(location, now);
 
             if (state.impulseTicks > 0) {
@@ -402,7 +447,17 @@ public final class NoSlowCheck implements Listener {
         }
     }
 
-    private double horizontalFriction(Player player) {
+    private void clearNoSlowPending(Player player, PlayerState state) {
+        int discarded = alerts.clearPending(player, checkName);
+        if (discarded > 0) {
+            state.violations = Math.max(0, state.violations - discarded);
+        }
+    }
+
+    private double horizontalFriction(Player player, boolean inWater) {
+        if (inWater) {
+            return WATER_FRICTION;
+        }
         if (!player.isOnGround()) {
             return 0.91;
         }
@@ -440,8 +495,13 @@ public final class NoSlowCheck implements Listener {
         if (ignoreGliding && player.isGliding()) return false;
         if (ignoreRiptiding && player.isRiptiding()) return false;
         if (ignoreVehicles && player.isInsideVehicle()) return false;
-        if (ignoreSwimming && player.isSwimming()) return false;
-        if (ignoreLiquids && (player.isInWater() || player.isInLava())) return false;
+
+        // Legacy swimming/liquid exemptions must not disable the water check.
+        // Swimming is ignored only outside an actual water state; the liquid
+        // exemption applies to lava, while water remains fully checked.
+        if (ignoreSwimming && player.isSwimming() && !player.isInWater()) return false;
+        if (ignoreLiquids && player.isInLava()) return false;
+
         if (ignoreClimbing && player.isClimbing()) return false;
         if (ignoreNoGravity && !player.hasGravity()) return false;
         if (ignoreLevitation && player.hasPotionEffect(PotionEffectType.LEVITATION)) return false;
@@ -507,14 +567,15 @@ public final class NoSlowCheck implements Listener {
         private double modelVelocityX;
         private double modelVelocityZ;
         private boolean wasUsingItem;
-        private boolean flaggedThisUse;
+        private boolean suspicious;
         private boolean startedWhileSprinting;
         private long lastSampleNanos;
+        private long lastAlertNanos;
         private int suspiciousTicks;
+        private int legitimateTicks;
         private int violations;
         private int impulseTicks;
         private int teleportGraceTicks;
-        private long lastAlertNanos;
 
         private PlayerState(Player player) {
             resetAt(player.getLocation());
@@ -547,9 +608,10 @@ public final class NoSlowCheck implements Listener {
 
         private void resetUseEvidence() {
             wasUsingItem = false;
-            flaggedThisUse = false;
+            suspicious = false;
             startedWhileSprinting = false;
             suspiciousTicks = 0;
+            legitimateTicks = 0;
         }
     }
 }
