@@ -438,6 +438,12 @@ public final class NoSlowCheck implements Listener {
             if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks) {
                 state.suspicious = true;
                 state.suspicionHoldTicks = 40;
+                if (blockEatingWhileSuspicious && player.hasActiveItem()
+                        && isConsumable(player.getActiveItem().getType())) {
+                    // Interrupt an in-progress eating/drinking action immediately,
+                    // not only when the consume event eventually fires.
+                    player.clearActiveItem();
+                }
                 if (state.lastAlertNanos == 0L
                         || now - state.lastAlertNanos >= alertCooldownNanos) {
                     state.violations++;
