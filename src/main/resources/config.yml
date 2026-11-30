@@ -80,7 +80,6 @@ checks:
     support-surface-epsilon: 0.025
 
     grace-after-velocity-ticks: 12
-    wind-charge-grace-ticks: 30
     grace-after-teleport-ticks: 20
 
     exemptions:
