@@ -1,0 +1,11 @@
+checks:
+  air-stuck:
+    enabled: true
+    # Candidate messages are diagnostic only. This check never punishes players.
+    debug-candidates: false
+    # Number of qualifying movement samples needed to record a candidate.
+    minimum-samples: 8
+    # Vertical movement under this value is treated as effectively unchanged.
+    vertical-delta-epsilon: 0.0001
+    # Require horizontal movement so ordinary stationary players are not sampled.
+    minimum-horizontal-delta: 0.01
