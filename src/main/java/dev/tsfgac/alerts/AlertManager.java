@@ -13,8 +13,9 @@ import java.util.UUID;
 
 /**
  * Sends every violation count in order. If a player/check produces x1, x2,
- * x3 while the 3-second interval is active, each value is queued and later
- * sent separately; counts are never coalesced or skipped.
+ * x3 while the interval is active, each value is queued and later sent
+ * separately. Callers that discard pending evidence can reconcile their
+ * violation counter using the number returned by clearPending.
  *
  * All public methods are expected to be called on the server thread.
  */
@@ -87,11 +88,7 @@ public final class AlertManager {
         state.nextAllowedNanos = System.nanoTime() + cooldownNanos;
 
         if (!state.pendingViolations.isEmpty()) {
-            if (cooldownNanos == 0L) {
-                dispatchNext(target, checkName, state);
-            } else {
-                dispatchNext(target, checkName, state);
-            }
+            dispatchNext(target, checkName, state);
         }
     }
 
@@ -116,21 +113,26 @@ public final class AlertManager {
     }
 
     /**
-     * Drops queued alerts for one check when its evidence becomes legitimate again.
-     * Already delivered alerts cannot be retracted.
+     * Drops queued alerts for one check when its evidence becomes legitimate.
+     *
+     * @return the number of queued violation counts discarded. The check can
+     * subtract this value from its own VL so the next delivered alert remains
+     * sequential (for example x1, x2, x3 rather than x1, x2, x4).
      */
-    public void clearPending(Player target, String checkName) {
+    public int clearPending(Player target, String checkName) {
         AlertKey key = new AlertKey(target.getUniqueId(), checkName);
         AlertState state = states.remove(key);
         if (state == null) {
-            return;
+            return 0;
         }
 
+        int discarded = state.pendingViolations.size();
         BukkitTask task = state.pendingTask;
         if (task != null) {
             task.cancel();
         }
         state.pendingViolations.clear();
+        return discarded;
     }
 
     public void remove(UUID playerId) {
