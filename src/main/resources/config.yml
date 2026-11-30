@@ -192,6 +192,14 @@ checks:
     sprint-allowance-multiplier: 1.25
     airborne-allowance-multiplier: 1.20
 
+    # Water gets a distinct fluid-drag and movement allowance model but is
+    # still checked for item-use slowdown (including while swimming).
+    water-allowance-multiplier: 1.75
+    water-current-allowance: 0.025
+
+    # While NoSlow suspicion is active, food/drink consumption is cancelled.
+    block-eating-while-suspicious: true
+
     # Ice retains momentum through its slipperiness; the check predicts that
     # momentum rather than disabling NoSlow on ice.
     maximum-sample-movement: 2.5
@@ -212,7 +220,8 @@ checks:
       gliding: true
       riptiding: true
       vehicles: true
-      swimming: true
+      # Legacy swimming/liquid exemptions do not disable water detection.
+      swimming: false
       liquids: true
       climbing: true
       levitation: true
