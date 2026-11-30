@@ -1,92 +1,126 @@
 package dev.tsfgac.checks.airstuck;
 
-import java.util.OptionalInt;
-
 /**
- * Collects a narrow AirStuck-shaped movement pattern for diagnostics.
+ * Deterministic state tracker for a narrow AirStuck movement pattern.
  *
- * This class does not decide that a player is cheating. A candidate is only
- * telemetry for later correlation with a server-side physics prediction.
+ * A flag requires:
+ * - the player to be unsupported and otherwise eligible;
+ * - evidence that downward movement/falling had begun;
+ * - stable Y plus either horizontal movement or a complete position freeze;
+ * - the configured number of consecutive samples.
+ *
+ * This is still a server-side heuristic, not a proof of cheating.
  */
 public final class AirStuckEvidenceTracker {
 
-    private final int requiredSamples;
-    private final double verticalDeltaEpsilon;
-    private final double minimumHorizontalDelta;
+    private final int minimumStillTicks;
+    private final double verticalEpsilon;
+    private final double horizontalMotionThreshold;
+    private final double fullStationaryDistance;
+    private final double downwardEvidenceDelta;
+    private final int repeatFlagIntervalTicks;
 
-    private int consecutiveSamples;
-    private boolean candidateEmitted;
+    private int frozenTicks;
+    private boolean fallingEvidence;
+    private long lastFlagTick = Long.MIN_VALUE;
 
     public AirStuckEvidenceTracker(
-            int requiredSamples,
-            double verticalDeltaEpsilon,
-            double minimumHorizontalDelta
+            int minimumStillTicks,
+            double verticalEpsilon,
+            double horizontalMotionThreshold,
+            double fullStationaryDistance,
+            double downwardEvidenceDelta,
+            int repeatFlagIntervalTicks
     ) {
-        if (requiredSamples < 2) {
-            throw new IllegalArgumentException("requiredSamples must be at least 2");
+        if (minimumStillTicks < 2) {
+            throw new IllegalArgumentException("minimumStillTicks must be at least 2");
         }
-        if (!Double.isFinite(verticalDeltaEpsilon) || verticalDeltaEpsilon < 0.0) {
-            throw new IllegalArgumentException("verticalDeltaEpsilon must be finite and non-negative");
-        }
-        if (!Double.isFinite(minimumHorizontalDelta) || minimumHorizontalDelta < 0.0) {
-            throw new IllegalArgumentException("minimumHorizontalDelta must be finite and non-negative");
+        requireNonNegativeFinite(verticalEpsilon, "verticalEpsilon");
+        requireNonNegativeFinite(horizontalMotionThreshold, "horizontalMotionThreshold");
+        requireNonNegativeFinite(fullStationaryDistance, "fullStationaryDistance");
+        requireNonNegativeFinite(downwardEvidenceDelta, "downwardEvidenceDelta");
+        if (repeatFlagIntervalTicks < 1) {
+            throw new IllegalArgumentException("repeatFlagIntervalTicks must be positive");
         }
 
-        this.requiredSamples = requiredSamples;
-        this.verticalDeltaEpsilon = verticalDeltaEpsilon;
-        this.minimumHorizontalDelta = minimumHorizontalDelta;
+        this.minimumStillTicks = minimumStillTicks;
+        this.verticalEpsilon = verticalEpsilon;
+        this.horizontalMotionThreshold = horizontalMotionThreshold;
+        this.fullStationaryDistance = fullStationaryDistance;
+        this.downwardEvidenceDelta = downwardEvidenceDelta;
+        this.repeatFlagIntervalTicks = repeatFlagIntervalTicks;
     }
 
-    /**
-     * Observes a server movement event.
-     *
-     * @param deltaX horizontal X displacement
-     * @param deltaY vertical displacement
-     * @param deltaZ horizontal Z displacement
-     * @param hasFallDistanceEvidence whether the server has recorded a non-zero fall distance
-     * @param eligible whether the caller has ruled out known exempt states
-     * @return the qualifying sample count once, when a candidate is first reached
-     */
-    public OptionalInt observe(
+    public boolean observe(
             double deltaX,
             double deltaY,
             double deltaZ,
+            boolean supported,
+            boolean eligible,
             boolean hasFallDistanceEvidence,
-            boolean eligible
+            boolean enoughAirborneTicks,
+            long serverTick
     ) {
-        if (!eligible || !hasFallDistanceEvidence
+        if (!eligible || supported
                 || !Double.isFinite(deltaX)
                 || !Double.isFinite(deltaY)
                 || !Double.isFinite(deltaZ)) {
             reset();
-            return OptionalInt.empty();
+            return false;
+        }
+
+        if (deltaY <= -downwardEvidenceDelta || hasFallDistanceEvidence) {
+            fallingEvidence = true;
         }
 
         double horizontalDelta = Math.hypot(deltaX, deltaZ);
-        boolean verticalUnchanged = Math.abs(deltaY) <= verticalDeltaEpsilon;
-        boolean horizontalMoved = horizontalDelta >= minimumHorizontalDelta;
+        double totalDelta = Math.sqrt(
+                deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ
+        );
 
-        if (!verticalUnchanged || !horizontalMoved) {
-            reset();
-            return OptionalInt.empty();
+        boolean verticalFrozen = Math.abs(deltaY) <= verticalEpsilon;
+        boolean horizontalStillMoving = horizontalDelta >= horizontalMotionThreshold;
+        boolean completelyStationary = totalDelta <= fullStationaryDistance;
+
+        boolean freezePattern = verticalFrozen
+                && (horizontalStillMoving || completelyStationary)
+                && fallingEvidence
+                && enoughAirborneTicks;
+
+        if (!freezePattern) {
+            frozenTicks = 0;
+            lastFlagTick = Long.MIN_VALUE;
+            return false;
         }
 
-        consecutiveSamples++;
+        frozenTicks++;
 
-        if (consecutiveSamples >= requiredSamples && !candidateEmitted) {
-            candidateEmitted = true;
-            return OptionalInt.of(consecutiveSamples);
+        if (frozenTicks < minimumStillTicks) {
+            return false;
         }
 
-        return OptionalInt.empty();
+        if (lastFlagTick == Long.MIN_VALUE
+                || serverTick - lastFlagTick >= repeatFlagIntervalTicks) {
+            lastFlagTick = serverTick;
+            return true;
+        }
+
+        return false;
     }
 
     public void reset() {
-        consecutiveSamples = 0;
-        candidateEmitted = false;
+        frozenTicks = 0;
+        fallingEvidence = false;
+        lastFlagTick = Long.MIN_VALUE;
     }
 
-    public int getConsecutiveSamples() {
-        return consecutiveSamples;
+    public int getFrozenTicks() {
+        return frozenTicks;
+    }
+
+    private static void requireNonNegativeFinite(double value, String name) {
+        if (!Double.isFinite(value) || value < 0.0) {
+            throw new IllegalArgumentException(name + " must be finite and non-negative");
+        }
     }
 }
