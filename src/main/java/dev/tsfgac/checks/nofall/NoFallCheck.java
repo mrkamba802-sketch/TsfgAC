@@ -360,19 +360,19 @@ public final class NoFallCheck implements PacketCheck {
                 state.violations++;
                 alerts.alert(player, checkName, state.violations);
 
-                if (punishmentEnabled) {
-                    startPunishment(player, state, detectedFallDistance);
-                }
-
                 if (debug) {
                     plugin.getLogger().info(
                             "[CWguard debug] " + player.getName()
                                     + " check=" + checkName
                                     + " vl=" + state.violations
-                                    + " fallDistance=" + state.tracker.getFallDistance()
+                                    + " fallDistance=" + detectedFallDistance
                                     + " airborneTicks=" + state.tracker.getAirborneTicks()
                                     + " groundClaims=" + state.tracker.getConsecutiveGroundClaims()
                     );
+                }
+
+                if (punishmentEnabled) {
+                    startPunishment(player, state, detectedFallDistance);
                 }
             }
         }
@@ -824,7 +824,6 @@ public final class NoFallCheck implements PacketCheck {
     private static final class PunishmentState {
         private final Location origin;
         private final UUID worldId;
-        private final double detectedFallDistance;
         private final int totalRiseTicks;
         private int risingTicks;
         private int fallTicks;
@@ -838,7 +837,6 @@ public final class NoFallCheck implements PacketCheck {
         ) {
             this.origin = origin.clone();
             this.worldId = origin.getWorld().getUID();
-            this.detectedFallDistance = detectedFallDistance;
             this.totalRiseTicks = riseTicks;
             this.risingTicks = riseTicks;
             this.fallDistance = detectedFallDistance;
