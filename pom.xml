@@ -4,13 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>dev.tsfgac</groupId>
-    <artifactId>tsfgac</artifactId>
+    <groupId>dev.clacyworld</groupId>
+    <artifactId>cwguard</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
-    <name>TsfgAC</name>
-    <description>Experimental server-side anti-cheat for Paper-compatible Minecraft servers.</description>
+    <name>CWguard</name>
+    <description>Conservative server-side anti-cheat for Paper-compatible Minecraft servers.</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
