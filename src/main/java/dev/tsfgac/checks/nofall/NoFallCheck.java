@@ -5,16 +5,21 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.Waterlogged;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
 
 import java.util.Map;
 import java.util.Set;
@@ -78,11 +83,20 @@ public final class NoFallCheck implements PacketCheck {
     private final boolean ignoreNoGravity;
     private final boolean debug;
 
+    private final boolean punishmentEnabled;
+    private final int punishmentRiseTicks;
+    private final double punishmentRisePerTick;
+    private final double punishmentFallStep;
+    private final int punishmentMaxFallTicks;
+    private final double punishmentDamageMultiplier;
+    private final double punishmentMaxDamage;
+
     private final Set<String> mitigationBlockNames;
     private final Map<UUID, PlayerState> players = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<MovementSample> packetSamples =
             new ConcurrentLinkedQueue<>();
     private final AtomicInteger queuedSamples = new AtomicInteger();
+    private final Map<UUID, PunishmentState> punishments = new ConcurrentHashMap<>();
 
     private BukkitTask samplingTask;
     private long serverTick;
@@ -128,6 +142,23 @@ public final class NoFallCheck implements PacketCheck {
 
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
         this.debug = bool(debugSection, "enabled", false);
+
+        ConfigurationSection punishment = config.getConfigurationSection("punishment");
+        this.punishmentEnabled = bool(punishment, "enabled", true);
+        this.punishmentRiseTicks = Math.max(
+                0, punishment == null ? 8 : punishment.getInt("rise-ticks", 8)
+        );
+        this.punishmentRisePerTick = punishment == null
+                ? 0.8 : nonNegative(punishment, "rise-per-tick", 0.8);
+        this.punishmentFallStep = punishment == null
+                ? 0.75 : Math.max(0.1, nonNegative(punishment, "fall-step-per-tick", 0.75));
+        this.punishmentMaxFallTicks = Math.max(
+                20, punishment == null ? 160 : punishment.getInt("maximum-fall-ticks", 160)
+        );
+        this.punishmentDamageMultiplier = punishment == null
+                ? 1.0 : nonNegative(punishment, "damage-multiplier", 1.0);
+        this.punishmentMaxDamage = punishment == null
+                ? 20.0 : nonNegative(punishment, "maximum-damage", 20.0);
     }
 
     @Override
@@ -201,6 +232,7 @@ public final class NoFallCheck implements PacketCheck {
         packetSamples.clear();
         queuedSamples.set(0);
         players.clear();
+        punishments.clear();
     }
 
     public void grantVelocityGrace(Player player) {
@@ -213,6 +245,7 @@ public final class NoFallCheck implements PacketCheck {
 
     public void remove(Player player) {
         players.remove(player.getUniqueId());
+        punishments.remove(player.getUniqueId());
     }
 
     private void grantGrace(Player player, int ticks) {
@@ -227,6 +260,7 @@ public final class NoFallCheck implements PacketCheck {
 
     private void tick() {
         serverTick++;
+        tickPunishments();
 
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             players.computeIfAbsent(
@@ -322,8 +356,13 @@ public final class NoFallCheck implements PacketCheck {
             );
 
             if (flagged) {
+                double detectedFallDistance = state.tracker.getFallDistance();
                 state.violations++;
                 alerts.alert(player, checkName, state.violations);
+
+                if (punishmentEnabled) {
+                    startPunishment(player, state, detectedFallDistance);
+                }
 
                 if (debug) {
                     plugin.getLogger().info(
@@ -337,6 +376,247 @@ public final class NoFallCheck implements PacketCheck {
                 }
             }
         }
+    }
+
+
+    private void startPunishment(
+            Player player,
+            PlayerState playerState,
+            double detectedFallDistance
+    ) {
+        UUID playerId = player.getUniqueId();
+        if (punishments.containsKey(playerId)
+                || !player.isOnline()
+                || !isEligible(player)) {
+            return;
+        }
+
+        Location origin = player.getLocation().clone();
+        punishments.put(playerId, new PunishmentState(
+                origin,
+                Math.max(minimumFallDistance, detectedFallDistance),
+                punishmentRiseTicks
+        ));
+
+        playerState.graceTicks = Math.max(playerState.graceTicks, teleportGraceTicks);
+        playerState.hasPacketPosition = false;
+        playerState.tracker.reset();
+        player.setVelocity(new Vector(0.0, 0.0, 0.0));
+    }
+
+    /**
+     * The rise phase uses short server teleports. The release phase moves the
+     * player down in bounded steps and detects the actual collision surface,
+     * then applies a fall DamageSource so protection/armor plugins can process it.
+     */
+    private void tickPunishments() {
+        for (Map.Entry<UUID, PunishmentState> entry : punishments.entrySet()) {
+            UUID playerId = entry.getKey();
+            PunishmentState punishment = entry.getValue();
+            Player player = plugin.getServer().getPlayer(playerId);
+
+            if (player == null
+                    || !player.isOnline()
+                    || player.isDead()
+                    || !player.getWorld().getUID().equals(punishment.worldId)
+                    || !isEligible(player)) {
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            if (punishment.risingTicks > 0) {
+                int completedRiseTicks =
+                        punishment.totalRiseTicks - punishment.risingTicks + 1;
+                double targetY = punishment.origin.getY()
+                        + (completedRiseTicks * punishmentRisePerTick);
+
+                if (targetY >= player.getWorld().getMaxHeight() - 2) {
+                    punishment.risingTicks = 0;
+                    continue;
+                }
+
+                Location target = punishment.origin.clone();
+                target.setY(targetY);
+                if (!hasClearance(player, target)
+                        || !player.teleport(target, PlayerTeleportEvent.TeleportCause.PLUGIN)) {
+                    punishment.risingTicks = 0;
+                    continue;
+                }
+
+                punishment.riseDistance = Math.max(
+                        punishment.riseDistance,
+                        targetY - punishment.origin.getY()
+                );
+                player.setVelocity(new Vector(0.0, 0.0, 0.0));
+                punishment.risingTicks--;
+                continue;
+            }
+
+            if (++punishment.fallTicks > punishmentMaxFallTicks) {
+                // Never force damage if the player cannot be brought to a known landing.
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            Location current = player.getLocation();
+            Double landingY = findLandingY(
+                    player,
+                    current.getX(),
+                    current.getY(),
+                    current.getZ(),
+                    punishmentFallStep
+            );
+
+            if (landingY != null && Double.isNaN(landingY)) {
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            if (landingY != null) {
+                Location landing = current.clone();
+                landing.setY(landingY);
+                if (!player.teleport(landing, PlayerTeleportEvent.TeleportCause.PLUGIN)) {
+                    punishments.remove(playerId, punishment);
+                    continue;
+                }
+
+                punishment.fallDistance += Math.max(0.0, current.getY() - landingY);
+                player.setFallDistance((float) punishment.fallDistance);
+
+                if (!isMitigated(player, landing.getX(), landing.getY(), landing.getZ())) {
+                    double damage = Math.min(
+                            punishmentMaxDamage,
+                            Math.ceil(Math.max(0.0, punishment.fallDistance - 3.0))
+                                    * punishmentDamageMultiplier
+                    );
+                    if (damage > 0.0) {
+                        player.damage(damage, DamageSource.builder(DamageType.FALL).build());
+                    }
+                }
+
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            double nextY = current.getY() - punishmentFallStep;
+            if (nextY <= player.getWorld().getMinHeight() + 1.0) {
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            Location next = current.clone();
+            next.setY(nextY);
+            if (!player.teleport(next, PlayerTeleportEvent.TeleportCause.PLUGIN)) {
+                punishments.remove(playerId, punishment);
+                continue;
+            }
+
+            punishment.fallDistance += Math.max(0.0, current.getY() - nextY);
+            player.setFallDistance((float) punishment.fallDistance);
+        }
+    }
+
+    private boolean hasClearance(Player player, Location destination) {
+        BoundingBox box = player.getBoundingBox();
+        double offsetMinX = box.getMinX() - player.getX();
+        double offsetMaxX = box.getMaxX() - player.getX();
+        double offsetMinY = box.getMinY() - player.getY();
+        double offsetMaxY = box.getMaxY() - player.getY();
+        double offsetMinZ = box.getMinZ() - player.getZ();
+        double offsetMaxZ = box.getMaxZ() - player.getZ();
+
+        int minX = floor(destination.getX() + offsetMinX + 1.0E-5);
+        int maxX = floor(destination.getX() + offsetMaxX - 1.0E-5);
+        int minY = floor(destination.getY() + offsetMinY + 1.0E-5);
+        int maxY = floor(destination.getY() + offsetMaxY - 1.0E-5);
+        int minZ = floor(destination.getZ() + offsetMinZ + 1.0E-5);
+        int maxZ = floor(destination.getZ() + offsetMaxZ - 1.0E-5);
+
+        World world = destination.getWorld();
+        if (world == null || minY < world.getMinHeight() || maxY >= world.getMaxHeight()) {
+            return false;
+        }
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                for (int y = minY; y <= maxY; y++) {
+                    if (!world.getBlockAt(x, y, z).isPassable()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns the nearest collision top below the proposed feet position.
+     * NaN means the relevant chunk is not loaded; null means no landing surface
+     * exists within this downward step.
+     */
+    private Double findLandingY(
+            Player player,
+            double x,
+            double y,
+            double z,
+            double maximumDrop
+    ) {
+        BoundingBox box = player.getBoundingBox();
+        double offsetMinX = box.getMinX() - player.getX();
+        double offsetMaxX = box.getMaxX() - player.getX();
+        double offsetMinY = box.getMinY() - player.getY();
+        double offsetMinZ = box.getMinZ() - player.getZ();
+        double offsetMaxZ = box.getMaxZ() - player.getZ();
+
+        double feetY = y + offsetMinY;
+        double minX = x + offsetMinX + 0.01;
+        double maxX = x + offsetMaxX - 0.01;
+        double minZ = z + offsetMinZ + 0.01;
+        double maxZ = z + offsetMaxZ - 0.01;
+
+        World world = player.getWorld();
+        int startX = floor(minX);
+        int endX = floor(maxX);
+        int startZ = floor(minZ);
+        int endZ = floor(maxZ);
+        int startY = floor(feetY + supportSurfaceEpsilon);
+        int endY = floor(feetY - maximumDrop - supportTolerance);
+
+        double bestTop = Double.NEGATIVE_INFINITY;
+        for (int by = startY; by >= endY; by--) {
+            if (by < world.getMinHeight() || by >= world.getMaxHeight()) {
+                continue;
+            }
+            for (int bx = startX; bx <= endX; bx++) {
+                for (int bz = startZ; bz <= endZ; bz++) {
+                    if (!world.isChunkLoaded(bx >> 4, bz >> 4)) {
+                        return Double.NaN;
+                    }
+
+                    Block block = world.getBlockAt(bx, by, bz);
+                    for (BoundingBox shape : block.getCollisionShape().getBoundingBoxes()) {
+                        double topY = by + shape.getMaxY();
+                        if (topY > feetY + supportSurfaceEpsilon
+                                || topY < feetY - maximumDrop - supportTolerance) {
+                            continue;
+                        }
+
+                        boolean overlapX = bx + shape.getMaxX() > minX
+                                && bx + shape.getMinX() < maxX;
+                        boolean overlapZ = bz + shape.getMaxZ() > minZ
+                                && bz + shape.getMinZ() < maxZ;
+                        if (overlapX && overlapZ) {
+                            bestTop = Math.max(bestTop, topY);
+                        }
+                    }
+                }
+            }
+        }
+
+        return Double.isFinite(bestTop) ? bestTop - offsetMinY : null;
     }
 
     private boolean isEligible(Player player) {
@@ -540,6 +820,30 @@ public final class NoFallCheck implements PacketCheck {
             double z,
             boolean clientOnGround
     ) {}
+
+    private static final class PunishmentState {
+        private final Location origin;
+        private final UUID worldId;
+        private final double detectedFallDistance;
+        private final int totalRiseTicks;
+        private int risingTicks;
+        private int fallTicks;
+        private double riseDistance;
+        private double fallDistance;
+
+        private PunishmentState(
+                Location origin,
+                double detectedFallDistance,
+                int riseTicks
+        ) {
+            this.origin = origin.clone();
+            this.worldId = origin.getWorld().getUID();
+            this.detectedFallDistance = detectedFallDistance;
+            this.totalRiseTicks = riseTicks;
+            this.risingTicks = riseTicks;
+            this.fallDistance = detectedFallDistance;
+        }
+    }
 
     private static final class PlayerState {
         private final NoFallEvidenceTracker tracker;
