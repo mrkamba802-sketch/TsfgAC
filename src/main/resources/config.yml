@@ -129,3 +129,45 @@ checks:
 
     debug:
       enabled: false
+
+  no-web:
+    enabled: true
+    check-name: "NoWeb"
+
+    # The effective movement-speed attribute includes vanilla Speed potion
+    # levels and legitimate attribute modifiers from server plugins.
+    horizontal-tolerance-multiplier: 1.25
+    horizontal-allowance: 0.035
+
+    # Vertical movement is checked separately to catch falling straight
+    # through cobwebs. The first entry segment is treated more leniently.
+    vertical-limit-per-tick: 0.16
+
+    # A very large one-packet traversal can flag immediately; ordinary
+    # suspicious movement requires multiple samples.
+    severe-multiplier: 2.75
+    severe-minimum-web-distance: 0.60
+    required-suspicious-samples: 2
+
+    # Discontinuities are inconclusive; teleport/velocity events also grant grace.
+    maximum-movement-distance: 8.0
+    velocity-grace-ms: 400
+    teleport-grace-ms: 900
+    minimum-evidence-interval-ms: 35
+    maximum-evidence-gap-ms: 350
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      swimming: true
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
