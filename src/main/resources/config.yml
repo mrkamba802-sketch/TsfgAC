@@ -194,8 +194,8 @@ checks:
 
     # Water gets a distinct fluid-drag and movement allowance model but is
     # still checked for item-use slowdown (including while swimming).
-    water-allowance-multiplier: 1.75
-    water-current-allowance: 0.025
+    water-allowance-multiplier: 1.15
+    water-current-allowance: 0.015
 
     # While NoSlow suspicion is active, food/drink consumption is cancelled.
     block-eating-while-suspicious: true
@@ -210,7 +210,9 @@ checks:
     impulse-model-ticks: 12
 
     # Require consistent excess movement over multiple server ticks.
-    required-suspicious-ticks: 3
+    required-suspicious-ticks: 4
+    minimum-food-use-ticks: 28
+    fast-use-retry-lock-ticks: 10
     alert-cooldown-ms: 3000
 
     exemptions:
