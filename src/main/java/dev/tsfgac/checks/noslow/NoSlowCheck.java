@@ -108,11 +108,13 @@ public final class NoSlowCheck implements Listener {
         this.airborneAllowanceMultiplier = positive(
                 config, "airborne-allowance-multiplier", 1.20
         );
-        this.waterAllowanceMultiplier = positive(
-                config, "water-allowance-multiplier", 1.15
+        // Clamp legacy configs too: an older 1.75 water multiplier made the
+        // water threshold permissive enough to hide NoSlow movement.
+        this.waterAllowanceMultiplier = bounded(
+                config, "water-allowance-multiplier", 1.15, 0.90, 1.15
         );
-        this.waterCurrentAllowance = nonNegative(
-                config, "water-current-allowance", 0.015
+        this.waterCurrentAllowance = bounded(
+                config, "water-current-allowance", 0.015, 0.0, 0.020
         );
         this.maximumSampleMovement = positive(
                 config, "maximum-sample-movement", 2.5
@@ -306,8 +308,13 @@ public final class NoSlowCheck implements Listener {
                 event.setCancelled(true);
                 registerViolation(player, state, System.nanoTime(),
                         "fast-eat:" + elapsedTicks + "t");
+                state.suspicious = true;
+                state.suspicionHoldTicks = fastUseRetryLockTicks;
+                state.suspiciousTicks = 0;
+                state.legitimateTicks = 0;
+                state.wasUsingItem = false;
+                state.activeUseStartTick = -1L;
                 blockActiveUse(player, state, fastUseRetryLockTicks);
-                state.resetUseEvidence();
                 return;
             }
         }
