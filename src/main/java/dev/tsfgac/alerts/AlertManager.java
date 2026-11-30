@@ -41,7 +41,7 @@ public final class AlertManager {
         this.enabled = enabled;
         this.permission = permission == null ? "" : permission.trim();
         this.format = format == null || format.isBlank()
-                ? "&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})"
+                ? "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
                 : format;
         this.sendToConsole = sendToConsole;
         this.cooldownNanos = (long) (Math.max(0.0, cooldownSeconds) * 1_000_000_000L);
