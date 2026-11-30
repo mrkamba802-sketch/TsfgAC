@@ -1,0 +1,6 @@
+name: TsfgAC
+version: ${project.version}
+main: dev.tsfgac.TsfgACPlugin
+api-version: '1.21'
+author: mrkamba802-sketch
+description: Experimental observe-only anti-cheat foundation
