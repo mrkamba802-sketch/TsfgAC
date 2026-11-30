@@ -200,9 +200,8 @@ public final class NoSlowCheck implements Listener {
         state.modelVelocityZ = z;
         state.lastMovementX = x;
         state.lastMovementZ = z;
-        state.modelInitialized = true;
+        
         state.impulseTicks = impulseModelTicks;
-        state.lastSampleNanos = System.nanoTime();
         alerts.clearPending(player, checkName);
     }
 
@@ -258,6 +257,10 @@ public final class NoSlowCheck implements Listener {
             if (state.teleportGraceTicks > 0) {
                 state.teleportGraceTicks--;
                 state.sample(location, now);
+                state.lastMovementX = dx;
+                state.lastMovementZ = dz;
+                state.modelVelocityX = dx;
+                state.modelVelocityZ = dz;
                 state.resetUseEvidence();
                 alerts.clearPending(player, checkName);
                 continue;
@@ -269,7 +272,7 @@ public final class NoSlowCheck implements Listener {
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
-                state.modelInitialized = true;
+                
                 state.resetUseEvidence();
                 alerts.clearPending(player, checkName);
                 continue;
@@ -284,7 +287,7 @@ public final class NoSlowCheck implements Listener {
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
-                state.modelInitialized = true;
+                
                 state.resetUseEvidence();
                 alerts.clearPending(player, checkName);
                 if (state.impulseTicks > 0) {
@@ -297,7 +300,7 @@ public final class NoSlowCheck implements Listener {
                 // Capture momentum immediately before item-use slowdown starts.
                 state.modelVelocityX = state.lastMovementX;
                 state.modelVelocityZ = state.lastMovementZ;
-                state.modelInitialized = true;
+                
                 state.wasUsingItem = true;
                 state.suspiciousTicks = 0;
                 state.flaggedThisUse = false;
@@ -308,15 +311,17 @@ public final class NoSlowCheck implements Listener {
             // supplied a matching impulse model. This avoids treating lag or
             // server corrections as NoSlow evidence.
             if (actualSpeed > maximumSampleMovement && state.impulseTicks <= 0) {
+                // Inconclusive large discontinuity: rebase to the new position,
+                // but discard old momentum so it cannot become a free allowance.
                 state.sample(location, now);
-                state.modelVelocityX = dx;
-                state.modelVelocityZ = dz;
-                state.modelInitialized = true;
+                state.lastMovementX = 0.0;
+                state.lastMovementZ = 0.0;
+                state.modelVelocityX = 0.0;
+                state.modelVelocityZ = 0.0;
                 state.resetUseEvidence();
                 alerts.clearPending(player, checkName);
                 continue;
             }
-
             double friction = horizontalFriction(player);
             double effectiveFriction = Math.pow(friction, elapsedTicks);
             double predictedX = state.modelVelocityX * effectiveFriction;
@@ -388,7 +393,7 @@ public final class NoSlowCheck implements Listener {
                 state.modelVelocityZ = dz;
             }
 
-            state.modelInitialized = true;
+            
             state.sample(location, now);
 
             if (state.impulseTicks > 0) {
