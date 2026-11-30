@@ -191,6 +191,8 @@ checks:
     # Small local allowances for sprinting and airborne/jump movement.
     sprint-allowance-multiplier: 1.25
     airborne-allowance-multiplier: 1.20
+    # Tiny additive margin only while standing on ice-type blocks.
+    ice-extra-allowance: 0.008
 
     # Water uses a slightly tighter baseline than before. Real movement
     # bonuses from Depth Strider and Dolphin's Grace are accounted for below.
