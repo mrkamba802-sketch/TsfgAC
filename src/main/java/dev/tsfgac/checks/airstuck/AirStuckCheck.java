@@ -29,7 +29,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * - queues immutable snapshots and evaluates them on the main server thread;
  * - uses server collision shapes and server context for the decision.
  *
- * It only sends staff alerts. It never cancels movement or punishes players.
+ * It sends staff alerts and can return a confirmed AirStuck player to the
+ * last server-confirmed grounded position from the current jump.
  */
 public final class AirStuckCheck implements PacketCheck {
 
