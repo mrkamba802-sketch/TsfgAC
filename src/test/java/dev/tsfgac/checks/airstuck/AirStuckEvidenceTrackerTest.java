@@ -1,6 +1,5 @@
 package dev.tsfgac.checks.airstuck;
 
-import dev.tsfgac.checks.airstuck.AirStuckEvidenceTracker;
 import org.junit.jupiter.api.Test;
 
 import java.util.OptionalInt;
@@ -15,10 +14,10 @@ class AirStuckEvidenceTrackerTest {
                 3, 0.0001, 0.01
         );
 
-        assertTrue(tracker.observe(0.02, 0.0, 0.0, false, true).isEmpty());
-        assertTrue(tracker.observe(0.02, 0.0, 0.0, false, true).isEmpty());
+        assertTrue(tracker.observe(0.02, 0.0, 0.0, true, true).isEmpty());
+        assertTrue(tracker.observe(0.02, 0.0, 0.0, true, true).isEmpty());
 
-        OptionalInt candidate = tracker.observe(0.02, 0.0, 0.0, false, true);
+        OptionalInt candidate = tracker.observe(0.02, 0.0, 0.0, true, true);
 
         assertTrue(candidate.isPresent());
         assertEquals(3, candidate.getAsInt());
@@ -30,23 +29,23 @@ class AirStuckEvidenceTrackerTest {
                 2, 0.0001, 0.01
         );
 
-        assertTrue(tracker.observe(0.02, 0.0, 0.0, false, true).isEmpty());
-        assertTrue(tracker.observe(0.02, 0.0, 0.0, false, true).isPresent());
-        assertTrue(tracker.observe(0.02, 0.0, 0.0, false, true).isEmpty());
+        assertTrue(tracker.observe(0.02, 0.0, 0.0, true, true).isEmpty());
+        assertTrue(tracker.observe(0.02, 0.0, 0.0, true, true).isPresent());
+        assertTrue(tracker.observe(0.02, 0.0, 0.0, true, true).isEmpty());
     }
 
     @Test
-    void resetsWhenGroundedOrIneligible() {
+    void resetsWhenNoServerFallEvidenceOrIneligible() {
         AirStuckEvidenceTracker tracker = new AirStuckEvidenceTracker(
                 2, 0.0001, 0.01
         );
 
-        tracker.observe(0.02, 0.0, 0.0, false, true);
         tracker.observe(0.02, 0.0, 0.0, true, true);
+        tracker.observe(0.02, 0.0, 0.0, false, true);
         assertEquals(0, tracker.getConsecutiveSamples());
 
-        tracker.observe(0.02, 0.0, 0.0, false, true);
-        tracker.observe(0.02, 0.0, 0.0, false, false);
+        tracker.observe(0.02, 0.0, 0.0, true, true);
+        tracker.observe(0.02, 0.0, 0.0, true, false);
         assertEquals(0, tracker.getConsecutiveSamples());
     }
 
@@ -56,9 +55,9 @@ class AirStuckEvidenceTrackerTest {
                 3, 0.0001, 0.01
         );
 
-        tracker.observe(0.02, 0.0, 0.0, false, true);
-        tracker.observe(0.02, 0.0, 0.0, false, true);
-        tracker.observe(0.02, 0.001, 0.0, false, true);
+        tracker.observe(0.02, 0.0, 0.0, true, true);
+        tracker.observe(0.02, 0.0, 0.0, true, true);
+        tracker.observe(0.02, 0.001, 0.0, true, true);
 
         assertEquals(0, tracker.getConsecutiveSamples());
     }
@@ -69,7 +68,7 @@ class AirStuckEvidenceTrackerTest {
                 2, 0.0001, 0.01
         );
 
-        assertTrue(tracker.observe(Double.NaN, 0.0, 0.0, false, true).isEmpty());
+        assertTrue(tracker.observe(Double.NaN, 0.0, 0.0, true, true).isEmpty());
         assertEquals(0, tracker.getConsecutiveSamples());
     }
 }
