@@ -41,6 +41,7 @@ public final class NoSlowCheck implements Listener {
     private static final double ICE_SLIPPERINESS = 0.98;
     private static final double BLUE_ICE_SLIPPERINESS = 0.989;
     private static final double VANILLA_SPEED_TO_BLOCKS_PER_TICK = 2.16;
+    private static final double NANOS_PER_TICK = 50_000_000.0;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -160,7 +161,11 @@ public final class NoSlowCheck implements Listener {
                 event.getPlayer().getUniqueId(),
                 ignored -> new PlayerState(event.getPlayer())
         );
-        state.resetAt(event.getTo());
+        if (event.getTo() != null) {
+            state.resetAt(event.getTo());
+        } else {
+            state.resetAt(event.getPlayer().getLocation());
+        }
         state.teleportGraceTicks = 2;
         alerts.clearPending(event.getPlayer(), checkName);
     }
@@ -197,6 +202,7 @@ public final class NoSlowCheck implements Listener {
         state.lastMovementZ = z;
         state.modelInitialized = true;
         state.impulseTicks = impulseModelTicks;
+        state.lastSampleNanos = System.nanoTime();
         alerts.clearPending(player, checkName);
     }
 
@@ -233,6 +239,7 @@ public final class NoSlowCheck implements Listener {
             );
 
             Location location = player.getLocation();
+            long now = System.nanoTime();
             if (state.worldId == null
                     || !state.worldId.equals(player.getWorld().getUID())) {
                 state.resetAt(location);
@@ -240,20 +247,24 @@ public final class NoSlowCheck implements Listener {
                 continue;
             }
 
-            double dx = location.getX() - state.lastX;
-            double dz = location.getZ() - state.lastZ;
+            double elapsedTicks = Math.max(
+                    0.5,
+                    Math.min(4.0, (now - state.lastSampleNanos) / NANOS_PER_TICK)
+            );
+            double dx = (location.getX() - state.lastX) / elapsedTicks;
+            double dz = (location.getZ() - state.lastZ) / elapsedTicks;
             double actualSpeed = Math.hypot(dx, dz);
 
             if (state.teleportGraceTicks > 0) {
                 state.teleportGraceTicks--;
-                state.sample(location, dx, dz);
+                state.sample(location, now);
                 state.resetUseEvidence();
                 alerts.clearPending(player, checkName);
                 continue;
             }
 
             if (!isEligible(player)) {
-                state.sample(location, dx, dz);
+                state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
@@ -268,7 +279,7 @@ public final class NoSlowCheck implements Listener {
                     && !player.getActiveItem().getType().isAir();
 
             if (!usingItem) {
-                state.sample(location, dx, dz);
+                state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
@@ -290,13 +301,14 @@ public final class NoSlowCheck implements Listener {
                 state.wasUsingItem = true;
                 state.suspiciousTicks = 0;
                 state.flaggedThisUse = false;
+                state.startedWhileSprinting = player.isSprinting();
             }
 
             // Ignore impossible single-sample jumps unless a velocity event
             // supplied a matching impulse model. This avoids treating lag or
             // server corrections as NoSlow evidence.
             if (actualSpeed > maximumSampleMovement && state.impulseTicks <= 0) {
-                state.sample(location, dx, dz);
+                state.sample(location, now);
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
                 state.modelInitialized = true;
@@ -306,8 +318,9 @@ public final class NoSlowCheck implements Listener {
             }
 
             double friction = horizontalFriction(player);
-            double predictedX = state.modelVelocityX * friction;
-            double predictedZ = state.modelVelocityZ * friction;
+            double effectiveFriction = Math.pow(friction, elapsedTicks);
+            double predictedX = state.modelVelocityX * effectiveFriction;
+            double predictedZ = state.modelVelocityZ * effectiveFriction;
             double predictedSpeed = Math.hypot(predictedX, predictedZ);
 
             double allowedInput = movementSpeedAttribute(player)
@@ -315,13 +328,13 @@ public final class NoSlowCheck implements Listener {
                     * slowdownFactor
                     * movementToleranceMultiplier;
 
-            if (player.isSprinting()) {
+            if (player.isSprinting() || state.startedWhileSprinting) {
                 allowedInput *= sprintAllowanceMultiplier;
             }
             if (!player.isOnGround() || player.isJumping()) {
                 allowedInput *= airborneAllowanceMultiplier;
             }
-            allowedInput += baseAllowance;
+            allowedInput = (allowedInput + baseAllowance) * elapsedTicks;
 
             // Compare total speed against the physically retained momentum plus
             // the small amount of new input allowed while the item is active.
@@ -376,7 +389,7 @@ public final class NoSlowCheck implements Listener {
             }
 
             state.modelInitialized = true;
-            state.sample(location, dx, dz);
+            state.sample(location, now);
 
             if (state.impulseTicks > 0) {
                 state.impulseTicks--;
@@ -488,9 +501,10 @@ public final class NoSlowCheck implements Listener {
         private double lastMovementZ;
         private double modelVelocityX;
         private double modelVelocityZ;
-        private boolean modelInitialized;
         private boolean wasUsingItem;
         private boolean flaggedThisUse;
+        private boolean startedWhileSprinting;
+        private long lastSampleNanos;
         private int suspiciousTicks;
         private int violations;
         private int impulseTicks;
@@ -504,13 +518,13 @@ public final class NoSlowCheck implements Listener {
             lastMovementZ = velocity.getZ();
             modelVelocityX = lastMovementX;
             modelVelocityZ = lastMovementZ;
-            modelInitialized = true;
         }
 
-        private void sample(Location location, double dx, double dz) {
+        private void sample(Location location, long now) {
             lastX = location.getX();
             lastZ = location.getZ();
             worldId = location.getWorld().getUID();
+            lastSampleNanos = now;
         }
 
         private void resetAt(Location location) {
@@ -521,14 +535,15 @@ public final class NoSlowCheck implements Listener {
             lastMovementZ = 0.0;
             modelVelocityX = 0.0;
             modelVelocityZ = 0.0;
-            modelInitialized = true;
             impulseTicks = 0;
+            lastSampleNanos = System.nanoTime();
             resetUseEvidence();
         }
 
         private void resetUseEvidence() {
             wasUsingItem = false;
             flaggedThisUse = false;
+            startedWhileSprinting = false;
             suspiciousTicks = 0;
         }
     }
