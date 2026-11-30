@@ -192,10 +192,16 @@ checks:
     sprint-allowance-multiplier: 1.25
     airborne-allowance-multiplier: 1.20
 
-    # Water gets a distinct fluid-drag and movement allowance model but is
-    # still checked for item-use slowdown (including while swimming).
-    water-allowance-multiplier: 1.15
+    # Water uses a slightly tighter baseline than before. Real movement
+    # bonuses from Depth Strider and Dolphin's Grace are accounted for below.
+    water-allowance-multiplier: 1.08
     water-current-allowance: 0.015
+    # Maximum extra allowance at WATER_MOVEMENT_EFFICIENCY=1 (Depth Strider III).
+    water-efficiency-allowance-multiplier: 1.35
+    # Dolphin's Grace is a strong vanilla swimming bonus; Depth Strider stacks
+    # with it, so it receives a separate, bounded allowance.
+    dolphins-grace-allowance-multiplier: 2.5
+    dolphins-grace-depth-strider-allowance-multiplier: 6.9
 
     # While NoSlow suspicion is active, food/drink consumption is cancelled.
     block-eating-while-suspicious: true
