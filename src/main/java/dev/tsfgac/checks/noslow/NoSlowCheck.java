@@ -8,10 +8,13 @@ import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -242,6 +245,23 @@ public final class NoSlowCheck implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onInteract(PlayerInteractEvent event) {
+        if (!blockEatingWhileSuspicious) {
+            return;
+        }
+        PlayerState state = players.get(event.getPlayer().getUniqueId());
+        if (state == null || !state.suspicious || !isConsumable(event.getItem() == null
+                ? Material.AIR : event.getItem().getType())) {
+            return;
+        }
+        if (event.getAction() == Action.RIGHT_CLICK_AIR
+                || event.getAction() == Action.RIGHT_CLICK_BLOCK) {
+            event.setUseItemInHand(Event.Result.DENY);
+            event.getPlayer().clearActiveItem();
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onItemConsume(PlayerItemConsumeEvent event) {
         if (!blockEatingWhileSuspicious) {
             return;
@@ -249,8 +269,10 @@ public final class NoSlowCheck implements Listener {
 
         PlayerState state = players.get(event.getPlayer().getUniqueId());
         if (state != null && state.suspicious) {
-            // Do not let a confirmed NoSlow player complete eating/drinking.
+            // Cancel completion as a final safeguard; the active-use state is
+            // also interrupted directly by clearActiveItem().
             event.setCancelled(true);
+            event.getPlayer().clearActiveItem();
         }
     }
 
@@ -309,12 +331,25 @@ public final class NoSlowCheck implements Listener {
                     && !player.getActiveItem().getType().isAir();
 
             if (!usingItem) {
-                clearNoSlowPending(player, state);
                 state.sample(location, now);
                 state.lastMovementX = dx;
                 state.lastMovementZ = dz;
                 state.modelVelocityX = dx;
                 state.modelVelocityZ = dz;
+                if (state.suspicious && state.suspicionHoldTicks > 0) {
+                    // Keep the eating lock after actively interrupting the item.
+                    // The client may keep holding right-click, so deny each
+                    // restart attempt until the short suspicion hold expires.
+                    player.clearActiveItem();
+                    state.suspicionHoldTicks--;
+                    if (state.impulseTicks > 0) state.impulseTicks--;
+                    continue;
+                }
+                if (state.suspicious) {
+                    state.suspicious = false;
+                    state.legitimateTicks = 0;
+                }
+                clearNoSlowPending(player, state);
                 state.resetUseEvidence();
                 if (state.impulseTicks > 0) {
                     state.impulseTicks--;
@@ -402,6 +437,7 @@ public final class NoSlowCheck implements Listener {
 
             if (tooFast && state.suspiciousTicks >= requiredSuspiciousTicks) {
                 state.suspicious = true;
+                state.suspicionHoldTicks = 40;
                 if (state.lastAlertNanos == 0L
                         || now - state.lastAlertNanos >= alertCooldownNanos) {
                     state.violations++;
@@ -452,6 +488,14 @@ public final class NoSlowCheck implements Listener {
         if (discarded > 0) {
             state.violations = Math.max(0, state.violations - discarded);
         }
+    }
+
+    private boolean isConsumable(Material material) {
+        return material.isEdible()
+                || material == Material.POTION
+                || material == Material.SPLASH_POTION
+                || material == Material.LINGERING_POTION
+                || material == Material.MILK_BUCKET;
     }
 
     private double horizontalFriction(Player player, boolean inWater) {
@@ -576,6 +620,7 @@ public final class NoSlowCheck implements Listener {
         private int violations;
         private int impulseTicks;
         private int teleportGraceTicks;
+        private int suspicionHoldTicks;
 
         private PlayerState(Player player) {
             resetAt(player.getLocation());
