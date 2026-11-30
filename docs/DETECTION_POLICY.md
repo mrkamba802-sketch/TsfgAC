@@ -17,7 +17,7 @@ A check must return an inconclusive result when required context is unavailable.
 
 ## AirStuck milestone 0
 
-The first AirStuck implementation is intentionally a telemetry probe only. It records a narrow pattern: repeated airborne movement events with nearly unchanged vertical displacement and some horizontal displacement.
+The first AirStuck implementation is intentionally a telemetry probe only. It records a narrow pattern: repeated airborne movement events with nearly unchanged vertical displacement and some horizontal displacement, gated by non-zero server-recorded fall distance.
 
 This pattern is not sufficient to conclude that a player is cheating. The current implementation:
 
@@ -25,7 +25,8 @@ This pattern is not sufficient to conclude that a player is cheating. The curren
 - does not cancel movement;
 - does not teleport, kick, or ban;
 - does not claim to detect every AirStuck implementation;
-- can only observe movement events delivered by the Bukkit/Paper API.
+- can only observe movement events delivered by the Bukkit/Paper API;
+- deliberately misses some cases rather than using client-controlled ground state as proof.
 
 The probe must not be used as an automatic punishment signal. Before promoting it to a real check, the project needs a server-side movement predictor, collision/context handling, latency-aware sampling, and replay tests against legitimate movement.
 
