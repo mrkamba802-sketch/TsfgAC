@@ -7,7 +7,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -45,18 +44,8 @@ public final class PlayerStateListener implements Listener {
             airStuckCheck.grantVelocityGrace(event.getPlayer());
         }
         if (noFallCheck != null) {
+            // Any server-applied impulse is treated as an inconclusive movement transition.
             noFallCheck.grantVelocityGrace(event.getPlayer());
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onWindChargeUse(PlayerInteractEvent event) {
-        if (noFallCheck == null || event.getItem() == null) {
-            return;
-        }
-
-        if ("WIND_CHARGE".equals(event.getItem().getType().name())) {
-            noFallCheck.grantWindChargeGrace(event.getPlayer());
         }
     }
 
