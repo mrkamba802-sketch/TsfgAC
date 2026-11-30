@@ -16,26 +16,25 @@ Default format:
 
 `&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})`
 
-Alert output, permission, console forwarding, formatting, and the per-player/per-check cooldown are configured in `config.yml`. The default cooldown is 3 seconds. Detections continue to accumulate during the cooldown; the next alert reports the latest count.
+Alert output, permission, console forwarding, formatting, and the per-player/per-check interval are configured in `config.yml`. The default interval is 3 seconds. Every violation count is queued independently and delivered in order; an alert stream does not collapse x2/x3/x4 into a single later count.
 
-## AirStuck implementation
+## AirStuck
 
-AirStuck consumes PacketEvents' generic player-flying packet wrapper, which abstracts the client movement packet family across protocol versions. Position-bearing packet samples are queued and combined with server-side position sampling once per tick.
+AirStuck consumes PacketEvents' generic player-flying packet wrapper. Position-bearing packet samples are queued and combined with server-side position sampling and block collision shapes.
 
-The current candidate requires:
-- an unsupported player position, determined with block collision shapes;
-- prior evidence of downward movement or sufficient fall distance;
-- stable Y for the configured number of consecutive samples;
-- either continued horizontal movement with frozen Y, or a full position freeze;
-- minimum airborne time.
+It is a narrow experimental heuristic and only sends staff alerts. It is not a full packet-level Minecraft physics simulator.
 
-The check resets evidence around teleports, velocity events, respawns, world changes, support, exempt player states, special movement blocks, unknown/unloaded collision context, and long server tick gaps.
+## NoFall
+
+NoFall consumes PacketEvents movement packets and inspects the client-supplied `onGround` bit while the player has accumulated enough downward travel. A candidate requires repeated claims on distinct server ticks while exact server collision geometry reports no support at the packet-reported position.
+
+The check resets fall evidence on real collision support, upward motion, world changes, teleportation, respawn, velocity changes, and uncertain/unloaded collision context. It ignores configured movement states and mitigation contexts, including liquids/water, cobwebs, slime blocks, honey blocks, hay blocks, beds, powder snow, scaffolding, bubble columns, sweet berry bushes, levitation, slow falling, vehicles, gliding, swimming, riptide, and wind-charge/velocity grace periods.
+
+Slime and honey blocks are treated as mitigation contexts to favor avoiding false positives; this may intentionally miss some edge cases. The check is heuristic and only produces staff alerts. It does not cancel movement or apply automatic punishments.
 
 ## Important limits
 
-This is a Paper API-level server-side heuristic with PacketEvents packet input, not a complete packet-level Minecraft physics simulator. It can miss some client behaviors and may still need server-specific tuning. It only sends staff alerts; no movement is cancelled and no automatic punishment is implemented.
-
-Do not use the alert count as the sole basis for punishment. Validate on a staging server with ordinary jumps, falling, knockback, explosions, fluids, ladders, scaffolding, webs, vehicles, elytra, riptide, potion effects, teleportation, world changes, chunk edges, high load, and plugins that modify player velocity or position.
+Neither check proves cheating on its own. Validate on a staging server with ordinary jumps, falling, knockback, explosions, fluids, ladders, scaffolding, webs, vehicles, elytra, riptide, potion effects, teleportation, world changes, chunk edges, high load, wind charges, and plugins that modify player velocity or position.
 
 ## Version policy
 
