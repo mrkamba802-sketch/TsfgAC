@@ -11,8 +11,8 @@ alerts:
   enabled: true
   permission: "cwguard.alerts"
   send-to-console: true
-  # Minimum interval between alerts for the same player + check.
-  # Additional violations during this period are coalesced into one later alert.
+  # Each violation count is queued and sent separately in order.
+  # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
   cooldown-seconds: 3.0
   # Supported placeholders: {player}, {check}, {violations}
   format: "&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})"
@@ -22,35 +22,23 @@ checks:
     enabled: true
     check-name: "AirStuck"
 
-    # Number of consecutive server samples required before a flag.
     minimum-still-ticks: 8
-    # Ignore the first ticks after leaving support; this also reduces edge/step noise.
     minimum-airborne-ticks: 4
-    # Repeated flags while the same freeze pattern remains active.
     repeat-flag-interval-ticks: 20
 
-    # A vertical delta at or below this value is treated as unchanged.
     vertical-delta-epsilon: 0.0001
-    # Horizontal movement at or above this value while Y is frozen is suspicious.
     horizontal-motion-threshold: 0.01
-    # A total displacement at or below this value is treated as a full freeze.
     full-stationary-distance: 0.0001
-    # A downward step of this size records evidence that the player was falling.
     downward-evidence-delta: 0.02
-    # Or require this accumulated server fall distance as falling evidence.
     minimum-fall-distance: 0.25
 
-    # Collision support is checked against exact block collision shapes.
     support-tolerance: 0.08
     support-surface-epsilon: 0.02
 
-    # Ignore movement briefly after server-side discontinuities.
     grace-after-velocity-ticks: 10
     grace-after-teleport-ticks: 20
     grace-after-respawn-ticks: 20
 
-    # If two scheduler samples are farther apart than this, reset evidence.
-    # This avoids interpreting long server stalls as a player freeze.
     maximum-sample-interval-ms: 150
 
     exemptions:
@@ -70,5 +58,60 @@ checks:
       special-blocks: true
 
     debug:
-      # Log evidence details to console. Does not send staff alerts.
+      enabled: false
+
+  no-fall:
+    enabled: true
+    check-name: "NoFall"
+
+    # Require a meaningful fall before inspecting grounded claims.
+    # Vanilla fall damage begins after the safe-fall distance; this threshold
+    # is intentionally slightly above that to avoid tiny edge/step cases.
+    minimum-fall-distance: 3.5
+    downward-step-epsilon: 0.002
+    upward-reset-threshold: 0.08
+
+    # Count distinct server ticks, not raw packets, to avoid packet-rate bias.
+    minimum-airborne-ticks: 5
+    required-ground-claims: 2
+
+    # Exact server collision-shape support tolerance around the player's feet.
+    support-tolerance: 0.10
+    support-surface-epsilon: 0.025
+
+    grace-after-velocity-ticks: 12
+    wind-charge-grace-ticks: 30
+    grace-after-teleport-ticks: 20
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      levitation: true
+      slow-falling: true
+      mitigation-blocks: true
+      no-gravity: true
+
+    # Blocks/fluids treated as a fall-damage mitigation context.
+    # Slime/honey are also checked via exact support collision shapes.
+    mitigation-blocks:
+      - COBWEB
+      - SLIME_BLOCK
+      - HONEY_BLOCK
+      - HAY_BLOCK
+      - POWDER_SNOW
+      - BUBBLE_COLUMN
+      - SWEET_BERRY_BUSH
+      - SCAFFOLDING
+      - WATER
+      - LAVA
+
+    debug:
       enabled: false
