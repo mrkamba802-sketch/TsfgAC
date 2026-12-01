@@ -252,7 +252,7 @@ checks:
 
     # Small endpoint padding keeps a target touching a wall from being
     # mistaken for a wall obstruction. The actual block collision shape is used.
-    ray-end-padding: 0.08
+    ray-end-padding: 0.025
     maximum-check-distance: 6.0
 
     exemptions:
