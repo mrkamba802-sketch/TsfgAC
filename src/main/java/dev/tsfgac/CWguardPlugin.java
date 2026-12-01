@@ -76,10 +76,17 @@ public final class CWguardPlugin extends JavaPlugin {
             wallHitConfig.set("check-name", "WallHit");
             wallHitConfig.set("required-blocked-hits", 3);
             wallHitConfig.set("suspicion-window-ms", 2000);
-            wallHitConfig.set("ray-end-padding", 0.08);
+            wallHitConfig.set("ray-end-padding", 0.025);
             wallHitConfig.set("maximum-check-distance", 6.0);
             wallHitConfig.set("exemptions.spectator", true);
             wallHitConfig.set("debug.enabled", false);
+            saveConfig();
+        }
+        // Migrate the original WallHit default: it was too conservative
+        // near partially exposed hitboxes and caused visible targets to be blocked.
+        double oldRayPadding = wallHitConfig.getDouble("ray-end-padding", 0.025);
+        if (Math.abs(oldRayPadding - 0.08) < 0.000001) {
+            wallHitConfig.set("ray-end-padding", 0.025);
             saveConfig();
         }
         if (wallHitConfig.getBoolean("enabled", true)) {
