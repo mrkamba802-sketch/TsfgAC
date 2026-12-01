@@ -1,0 +1,177 @@
+package dev.tsfgac;
+
+import dev.tsfgac.alerts.AlertManager;
+import dev.tsfgac.checks.airstuck.AirStuckCheck;
+import dev.tsfgac.checks.nofall.NoFallCheck;
+import dev.tsfgac.checks.noweb.NoWebCheck;
+import dev.tsfgac.checks.noslow.NoSlowCheck;
+import dev.tsfgac.checks.wallhit.WallHitCheck;
+import dev.tsfgac.listener.PlayerStateListener;
+import dev.tsfgac.packet.PacketCheckManager;
+import dev.tsfgac.packet.PacketEventsHook;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.plugin.java.JavaPlugin;
+
+public final class CWguardPlugin extends JavaPlugin {
+
+    private AlertManager alertManager;
+    private AirStuckCheck airStuckCheck;
+    private NoFallCheck noFallCheck;
+    private NoWebCheck noWebCheck;
+    private NoSlowCheck noSlowCheck;
+    private WallHitCheck wallHitCheck;
+    private PacketCheckManager packetCheckManager;
+    private PacketEventsHook packetEventsHook;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+
+        ConfigurationSection alertConfig = getConfig().getConfigurationSection("alerts");
+        if (alertConfig == null) {
+            alertConfig = getConfig().createSection("alerts");
+        }
+
+        alertManager = new AlertManager(
+                this,
+                alertConfig.getBoolean("enabled", true),
+                alertConfig.getString("permission", "cwguard.alerts"),
+                alertConfig.getString(
+                        "format",
+                        "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
+                ),
+                alertConfig.getBoolean("send-to-console", true),
+                Math.max(0.0, alertConfig.getDouble("cooldown-seconds", 3.0))
+        );
+
+        ConfigurationSection airStuckConfig =
+                getConfig().getConfigurationSection("checks.air-stuck");
+        if (airStuckConfig != null && airStuckConfig.getBoolean("enabled", true)) {
+            airStuckCheck = new AirStuckCheck(this, airStuckConfig, alertManager);
+        }
+
+        ConfigurationSection noFallConfig =
+                getConfig().getConfigurationSection("checks.no-fall");
+        if (noFallConfig != null && noFallConfig.getBoolean("enabled", true)) {
+            noFallCheck = new NoFallCheck(this, noFallConfig, alertManager);
+        }
+
+        ConfigurationSection noWebConfig =
+                getConfig().getConfigurationSection("checks.no-web");
+        if (noWebConfig != null && noWebConfig.getBoolean("enabled", true)) {
+            noWebCheck = new NoWebCheck(this, noWebConfig, alertManager);
+        }
+
+        // Existing config.yml files are not automatically merged when a new
+        // check is added. Create only the missing section so WallHit is enabled
+        // by default without overwriting any of the server's existing settings.
+        ConfigurationSection checksConfig = getConfig().getConfigurationSection("checks");
+        if (checksConfig == null) {
+            checksConfig = getConfig().createSection("checks");
+        }
+        ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
+        if (wallHitConfig == null) {
+            wallHitConfig = checksConfig.createSection("wall-hit");
+            wallHitConfig.set("enabled", true);
+            wallHitConfig.set("check-name", "WallHit");
+            wallHitConfig.set("required-blocked-hits", 3);
+            wallHitConfig.set("suspicion-window-ms", 2000);
+            wallHitConfig.set("ray-end-padding", 0.025);
+            wallHitConfig.set("maximum-check-distance", 6.0);
+            wallHitConfig.set("exemptions.spectator", true);
+            wallHitConfig.set("debug.enabled", false);
+            saveConfig();
+        }
+        // Migrate the original WallHit default: it was too conservative
+        // near partially exposed hitboxes and caused visible targets to be blocked.
+        double oldRayPadding = wallHitConfig.getDouble("ray-end-padding", 0.025);
+        if (Math.abs(oldRayPadding - 0.08) < 0.000001) {
+            wallHitConfig.set("ray-end-padding", 0.025);
+            saveConfig();
+        }
+        if (wallHitConfig.getBoolean("enabled", true)) {
+            wallHitCheck = new WallHitCheck(this, wallHitConfig, alertManager);
+        }
+
+        ConfigurationSection noSlowConfig =
+                getConfig().getConfigurationSection("checks.no-slow");
+        if (noSlowConfig != null && noSlowConfig.getBoolean("enabled", true)) {
+            noSlowCheck = new NoSlowCheck(this, noSlowConfig, alertManager);
+        }
+
+        if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
+            getServer().getPluginManager().registerEvents(
+                    new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
+                    this
+            );
+        }
+
+        if (airStuckCheck != null || noFallCheck != null) {
+            packetCheckManager = new PacketCheckManager(this);
+            if (airStuckCheck != null) {
+                packetCheckManager.registerCheck(airStuckCheck);
+                airStuckCheck.start();
+                getLogger().info("AirStuck packet check enabled.");
+            }
+            if (noFallCheck != null) {
+                packetCheckManager.registerCheck(noFallCheck);
+                noFallCheck.start();
+                getLogger().info("NoFall packet check enabled.");
+            }
+
+            packetEventsHook = new PacketEventsHook(this, packetCheckManager);
+            packetEventsHook.register();
+        }
+
+        if (noWebCheck != null) {
+            getServer().getPluginManager().registerEvents(noWebCheck, this);
+            getLogger().info("NoWeb movement check enabled.");
+        }
+
+        if (noSlowCheck != null) {
+            getServer().getPluginManager().registerEvents(noSlowCheck, this);
+            noSlowCheck.start();
+            getLogger().info("NoSlow movement check enabled.");
+        }
+
+        if (wallHitCheck != null) {
+            getServer().getPluginManager().registerEvents(wallHitCheck, this);
+            getLogger().info("WallHit melee occlusion check enabled.");
+        }
+
+        if (airStuckCheck == null && noFallCheck == null
+                && noWebCheck == null && noSlowCheck == null && wallHitCheck == null) {
+            getLogger().info("All checks are disabled in config.yml.");
+        }
+
+        getLogger().info("CWguard by ClacyWorld enabled.");
+    }
+
+    @Override
+    public void onDisable() {
+        if (packetEventsHook != null) {
+            packetEventsHook.unregister();
+        }
+        if (packetCheckManager != null) {
+            packetCheckManager.clear();
+        }
+        if (airStuckCheck != null) {
+            airStuckCheck.stop();
+        }
+        if (noFallCheck != null) {
+            noFallCheck.stop();
+        }
+        if (noWebCheck != null) {
+            noWebCheck.clear();
+        }
+        if (noSlowCheck != null) {
+            noSlowCheck.stop();
+        }
+        if (wallHitCheck != null) {
+            wallHitCheck.clear();
+        }
+        if (alertManager != null) {
+            alertManager.clear();
+        }
+    }
+}

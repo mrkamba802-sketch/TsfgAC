@@ -1,51 +1,104 @@
-# TsfgAC
+# CWguard
 
-TsfgAC is an experimental server-side anti-cheat project for Minecraft Java servers.
+CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for Paper-compatible Minecraft servers.
 
-## Goals
+## Current milestone
 
-- Prioritize trustworthy detections over raw flag volume.
-- Never punish a player from a single heuristic or one suspicious movement sample.
-- Keep checks explainable: every candidate should include the evidence and context used.
-- Treat uncertain movement as **inconclusive**, not as a violation.
-- Build a shared movement/context layer before implementing individual checks.
+- Plugin name: `CWguard`
+- Plugin author: `ClacyWorld`
+- Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`
+- Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
+- Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
+- AirStuck can return a flagged player to the last server-confirmed grounded position.
+- NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
+- NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
+- NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses.
 
-## Compatibility target
+## Dependencies
 
-The initial project targets the common Paper API surface available from Paper 1.21.4 and newer. The first build uses Java 21 bytecode so it can run on a Java 21 server (1.21.x) and on newer Java runtimes, subject to API compatibility testing.
-
-Paper 26.1+ requires Java 25 to run. This does not mean the plugin must itself be compiled to Java 25 when it only uses APIs available in the 1.21.4 baseline.
-
-Purpur compatibility is intended through its Paper API compatibility, but must be verified with runtime tests.
-
-## Development status
-
-**Early scaffold — not production-ready.**
-
-No automatic kicks or bans are implemented. The first milestone is an auditable movement telemetry foundation and test harness. Checks must remain in observe-only mode until their false-positive behavior has been measured on real server sessions.
-
-## Planned checks
-
-- NoSlow
-- NoFall
-- Criticals
-- AirStuck
-- NoWeb
-- BadDig
-- VoidClip
-- Motion
+CWguard declares PacketEvents as a required runtime plugin dependency. Install PacketEvents 2.x (the build currently targets 2.14.0) on the server before installing CWguard. The library is marked `provided` in Maven and is not shaded into the CWguard JAR.
 
 ## Build
 
 Requirements: JDK 21+ and Maven 3.9+.
 
 ```bash
-mvn test
-mvn package
+mvn clean verify
 ```
 
-The plugin JAR will be created under `target/`.
+The plugin JAR is created under `target/cwguard-0.1.0-SNAPSHOT.jar`.
 
-## Safety and testing policy
+## Installation
 
-Do not deploy experimental checks as automatic punishments on a live server. Record candidate evidence, review it, and test against ordinary gameplay, latency, server load, teleports, knockback, vehicles, fluids, custom mechanics, and supported protocol versions first.
+1. Install PacketEvents 2.x into the server's `plugins` directory.
+2. Build CWguard with Maven.
+3. Place the CWguard JAR in the server's `plugins` directory.
+4. Start the server once to generate `plugins/CWguard/config.yml`.
+5. Edit the configuration and restart the server.
+
+Grant staff alert permission with:
+
+```
+/lp group admin permission set cwguard.alerts true
+```
+
+The default config already enables alerts for operators.
+
+## Alert format
+
+Default:
+
+```
+&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})
+```
+
+Placeholders:
+- `{player}` — player name
+- `{check}` — check name
+- `{violations}` — current count for this player/check
+
+Each occurrence is delivered separately in order. With the default 3-second interval, x1 is immediate, x2 follows after 3 seconds, x3 after another 3 seconds, and so on. The queue is per player + check.
+
+## Implemented checks
+
+### AirStuck
+
+AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. On a confirmed flag, it can return the player to the last server-confirmed grounded position from the current jump. It is an experimental heuristic; test the setback setting on a staging server.
+
+### NoFall
+
+NoFall inspects repeated client-reported `onGround=true` claims during a server-observed fall. A flag requires sufficient downward travel, consecutive claims on separate server ticks, and no server-side collision support at the reported packet position.
+
+The check has exemptions for legitimate movement and fall-mitigation contexts, including water/liquids, cobwebs, slime blocks, honey blocks, beds, hay blocks, powder snow, scaffolding, slow falling, levitation, vehicles, gliding, riptide, teleportation, and velocity events. Server-side velocity changes receive a configurable grace period and reset fall evidence.
+
+When enabled, NoFall uses a configurable correction sequence after a flag and applies a Bukkit fall damage source only after a detected landing on a normal surface. Review the punishment settings and test them on a staging server before enabling them on a live server.
+
+### NoWeb
+
+NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement event outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. A confirmed bypass is rolled back to the last safe position before the web. First-contact momentum has a wider allowance, ordinary movement inside webs is ignored, and queued NoWeb alerts are cleared when movement becomes legitimate again.
+
+### NoSlow
+
+NoSlow samples horizontal movement once per server tick while the player has an active item. It compares observed movement with friction-decayed momentum plus a small item-use acceleration allowance. The effective `MOVEMENT_SPEED` attribute includes active Speed potion modifiers and other legitimate attribute changes. Sprinting and airborne/jump movement receive small configurable multipliers. Ice, packed ice, frosted ice, and blue ice use their own slipperiness in the momentum model rather than disabling the check. Server velocity events (such as knockback or explosion impulses) seed a finite, friction-decayed motion model; they do not grant a blanket bypass. A violation requires consistent excess movement over multiple ticks and only sends a staff alert.
+
+## Packet check architecture
+
+AirStuck and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread; check implementations must only parse packet data and enqueue immutable snapshots there. Bukkit world/player APIs are queried later on the server thread.
+
+NoWeb uses Bukkit's server-side movement events and collision context instead of PacketEvents.
+NoSlow uses a one-tick server-side movement sampler and Bukkit's active-item, attribute, block-friction, and velocity-event APIs.
+
+Planned checks:
+- Criticals
+- BadDig
+- VoidClip
+- Motion
+
+## Compatibility
+
+The project compiles against the Paper 1.21.4 API and emits Java 21 bytecode. PacketEvents 2.14.0 lists Minecraft 26.3 support, but the complete CWguard plugin must still be runtime-tested on every claimed Paper/Purpur version. Use the Java runtime required by the specific Paper build.
+
+## Important
+
+This is an experimental anti-cheat. AirStuck, NoFall, NoWeb, and NoSlow require staging-server testing with ordinary movement, latency, high load, special blocks, custom server mechanics, and plugins that modify velocity or player position. Do not use alerts as the sole basis for punishment.
