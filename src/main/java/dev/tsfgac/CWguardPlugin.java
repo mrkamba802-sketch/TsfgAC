@@ -5,6 +5,7 @@ import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
+import dev.tsfgac.checks.wallhit.WallHitCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -18,6 +19,7 @@ public final class CWguardPlugin extends JavaPlugin {
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
     private NoSlowCheck noSlowCheck;
+    private WallHitCheck wallHitCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -58,6 +60,30 @@ public final class CWguardPlugin extends JavaPlugin {
                 getConfig().getConfigurationSection("checks.no-web");
         if (noWebConfig != null && noWebConfig.getBoolean("enabled", true)) {
             noWebCheck = new NoWebCheck(this, noWebConfig, alertManager);
+        }
+
+        // Existing config.yml files are not automatically merged when a new
+        // check is added. Create only the missing section so WallHit is enabled
+        // by default without overwriting any of the server's existing settings.
+        ConfigurationSection checksConfig = getConfig().getConfigurationSection("checks");
+        if (checksConfig == null) {
+            checksConfig = getConfig().createSection("checks");
+        }
+        ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
+        if (wallHitConfig == null) {
+            wallHitConfig = checksConfig.createSection("wall-hit");
+            wallHitConfig.set("enabled", true);
+            wallHitConfig.set("check-name", "WallHit");
+            wallHitConfig.set("required-blocked-hits", 3);
+            wallHitConfig.set("suspicion-window-ms", 2000);
+            wallHitConfig.set("ray-end-padding", 0.08);
+            wallHitConfig.set("maximum-check-distance", 6.0);
+            wallHitConfig.set("exemptions.spectator", true);
+            wallHitConfig.set("debug.enabled", false);
+            saveConfig();
+        }
+        if (wallHitConfig.getBoolean("enabled", true)) {
+            wallHitCheck = new WallHitCheck(this, wallHitConfig, alertManager);
         }
 
         ConfigurationSection noSlowConfig =
@@ -101,8 +127,13 @@ public final class CWguardPlugin extends JavaPlugin {
             getLogger().info("NoSlow movement check enabled.");
         }
 
+        if (wallHitCheck != null) {
+            getServer().getPluginManager().registerEvents(wallHitCheck, this);
+            getLogger().info("WallHit melee occlusion check enabled.");
+        }
+
         if (airStuckCheck == null && noFallCheck == null
-                && noWebCheck == null && noSlowCheck == null) {
+                && noWebCheck == null && noSlowCheck == null && wallHitCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -128,6 +159,9 @@ public final class CWguardPlugin extends JavaPlugin {
         }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
+        }
+        if (wallHitCheck != null) {
+            wallHitCheck.clear();
         }
         if (alertManager != null) {
             alertManager.clear();
