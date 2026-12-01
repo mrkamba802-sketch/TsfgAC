@@ -240,3 +240,23 @@ checks:
 
     debug:
       enabled: false
+
+  wall-hit:
+    enabled: true
+    check-name: "WallHit"
+
+    # Cancel every fully occluded melee hit. Send an alert only after this
+    # many blocked attempts occur within the configured suspicion window.
+    required-blocked-hits: 3
+    suspicion-window-ms: 2000
+
+    # Small endpoint padding keeps a target touching a wall from being
+    # mistaken for a wall obstruction. The actual block collision shape is used.
+    ray-end-padding: 0.08
+    maximum-check-distance: 6.0
+
+    exemptions:
+      spectator: true
+
+    debug:
+      enabled: false
