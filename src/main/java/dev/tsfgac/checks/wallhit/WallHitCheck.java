@@ -31,7 +31,7 @@ import java.util.UUID;
  */
 public final class WallHitCheck implements Listener {
 
-    private static final double DEFAULT_RAY_END_PADDING = 0.08;
+    private static final double DEFAULT_RAY_END_PADDING = 0.025;
     private static final double DEFAULT_MAX_CHECK_DISTANCE = 6.0;
 
     private final JavaPlugin plugin;
@@ -55,7 +55,7 @@ public final class WallHitCheck implements Listener {
         this.suspicionWindowNanos = Math.max(250L, Math.min(10_000L,
                 config.getLong("suspicion-window-ms", 2_000L))) * 1_000_000L;
         this.rayEndPadding = bounded(config, "ray-end-padding",
-                DEFAULT_RAY_END_PADDING, 0.02, 0.20);
+                DEFAULT_RAY_END_PADDING, 0.01, 0.12);
         this.maximumCheckDistance = bounded(config, "maximum-check-distance",
                 DEFAULT_MAX_CHECK_DISTANCE, 3.0, 12.0);
 
@@ -108,40 +108,110 @@ public final class WallHitCheck implements Listener {
         World world = attacker.getWorld();
         BoundingBox box = target.getBoundingBox();
 
-        double minX = box.getMinX(), maxX = box.getMaxX();
-        double minY = box.getMinY(), maxY = box.getMaxY();
-        double minZ = box.getMinZ(), maxZ = box.getMaxZ();
-        double centerX = (minX + maxX) * 0.5;
-        double centerY = (minY + maxY) * 0.5;
-        double centerZ = (minZ + maxZ) * 0.5;
-
-        // Sample a 3x3 body grid plus upper/lower center. A visible part of the
-        // hitbox is enough to preserve a legitimate corner peek.
-        double insetX = Math.min(0.12, Math.max(0.015, (maxX - minX) * 0.15));
-        double insetZ = Math.min(0.12, Math.max(0.015, (maxZ - minZ) * 0.15));
-        double[] xs = {minX + insetX, centerX, maxX - insetX};
-        double[] zs = {minZ + insetZ, centerZ, maxZ - insetZ};
-        int blockedRays = 0;
-
-        for (double x : xs) {
-            for (double z : zs) {
-                RayResult ray = traceToPoint(eye, world, x, centerY, z);
-                if (ray == RayResult.CLEAR) return LineOfSightResult.CLEAR;
-                if (ray == RayResult.BLOCKED) blockedRays++;
+        // First test the exact direction the attacker is looking. This matches
+        // the client's aimed hit far better than a sparse set of guessed points,
+        // and allows narrow visible gaps/corners to work.
+        Vector lookDirection = eye.getDirection().normalize();
+        double aimedDistance = rayBoxIntersectionDistance(
+                eye.toVector(), lookDirection, box
+        );
+        if (aimedDistance >= 0.0 && aimedDistance <= maximumCheckDistance) {
+            if (aimedDistance <= rayEndPadding
+                    || world.rayTraceBlocks(
+                            eye, lookDirection, Math.max(0.0, aimedDistance - rayEndPadding),
+                            FluidCollisionMode.NEVER, true
+                    ) == null) {
+                return LineOfSightResult.CLEAR;
             }
         }
 
-        double upperY = minY + (maxY - minY) * 0.82;
-        double lowerY = minY + (maxY - minY) * 0.18;
-        RayResult upper = traceToPoint(eye, world, centerX, upperY, centerZ);
-        if (upper == RayResult.CLEAR) return LineOfSightResult.CLEAR;
-        if (upper == RayResult.BLOCKED) blockedRays++;
+        double minX = box.getMinX(), maxX = box.getMaxX();
+        double minY = box.getMinY(), maxY = box.getMaxY();
+        double minZ = box.getMinZ(), maxZ = box.getMaxZ();
+        double widthX = maxX - minX;
+        double widthZ = maxZ - minZ;
+        double height = maxY - minY;
 
-        RayResult lower = traceToPoint(eye, world, centerX, lowerY, centerZ);
-        if (lower == RayResult.CLEAR) return LineOfSightResult.CLEAR;
-        if (lower == RayResult.BLOCKED) blockedRays++;
+        // If server rotation and the attack packet differ slightly, use a much
+        // denser fallback grid. Include hitbox edges: a tiny exposed strip must
+        // be enough to keep a legitimate hit.
+        double insetX = Math.min(0.015, widthX * 0.02);
+        double insetZ = Math.min(0.015, widthZ * 0.02);
+        double[] xs = sampleAxis(minX + insetX, maxX - insetX, 5);
+        double[] ys = sampleAxis(minY + height * 0.03, maxY - height * 0.03, 5);
+        double[] zs = sampleAxis(minZ + insetZ, maxZ - insetZ, 5);
 
-        return blockedRays > 0 ? LineOfSightResult.BLOCKED : LineOfSightResult.INCONCLUSIVE;
+        int blockedRays = 0;
+        int inconclusiveRays = 0;
+        for (double y : ys) {
+            for (double x : xs) {
+                for (double z : zs) {
+                    RayResult ray = traceToPoint(eye, world, x, y, z);
+                    if (ray == RayResult.CLEAR) {
+                        return LineOfSightResult.CLEAR;
+                    }
+                    if (ray == RayResult.BLOCKED) {
+                        blockedRays++;
+                    } else {
+                        inconclusiveRays++;
+                    }
+                }
+            }
+        }
+
+        // Do not call it wall-hit when some of the potential hitbox paths could
+        // not be evaluated (for example, due to the configured distance limit).
+        return blockedRays > 0 && inconclusiveRays == 0
+                ? LineOfSightResult.BLOCKED
+                : LineOfSightResult.INCONCLUSIVE;
+    }
+
+    private double[] sampleAxis(double minimum, double maximum, int count) {
+        double[] samples = new double[count];
+        if (count <= 1) {
+            samples[0] = (minimum + maximum) * 0.5;
+            return samples;
+        }
+        for (int i = 0; i < count; i++) {
+            samples[i] = minimum + (maximum - minimum) * i / (count - 1.0);
+        }
+        return samples;
+    }
+
+    /**
+     * Returns the nearest non-negative distance along a normalized ray that
+     * intersects the target AABB, or -1 when the ray misses it.
+     */
+    private double rayBoxIntersectionDistance(Vector origin, Vector direction, BoundingBox box) {
+        double[] interval = {0.0, maximumCheckDistance};
+        if (!intersectAxis(origin.getX(), direction.getX(),
+                box.getMinX(), box.getMaxX(), interval)
+                || !intersectAxis(origin.getY(), direction.getY(),
+                box.getMinY(), box.getMaxY(), interval)
+                || !intersectAxis(origin.getZ(), direction.getZ(),
+                box.getMinZ(), box.getMaxZ(), interval)) {
+            return -1.0;
+        }
+        return interval[0] >= 0.0 ? interval[0] : interval[1];
+    }
+
+    private boolean intersectAxis(double origin, double direction,
+                                  double minimum, double maximum, double[] interval) {
+        if (Math.abs(direction) < 1.0E-9) {
+            return origin >= minimum && origin <= maximum;
+        }
+
+        double first = (minimum - origin) / direction;
+        double second = (maximum - origin) / direction;
+        if (first > second) {
+            double swap = first;
+            first = second;
+            second = swap;
+        }
+
+        interval[0] = Math.max(interval[0], first);
+        interval[1] = Math.min(interval[1], second);
+        return interval[1] >= interval[0];
     }
 
     private RayResult traceToPoint(Location eye, World world,
