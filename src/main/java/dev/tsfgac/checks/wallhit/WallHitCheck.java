@@ -33,8 +33,6 @@ public final class WallHitCheck implements Listener {
 
     private static final double DEFAULT_RAY_END_PADDING = 0.08;
     private static final double DEFAULT_MAX_CHECK_DISTANCE = 6.0;
-    private static final double SWEEP_HORIZONTAL_RADIUS = 1.15;
-    private static final double SWEEP_VERTICAL_RADIUS = 0.55;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -182,9 +180,14 @@ public final class WallHitCheck implements Listener {
         BoundingBox box = target.getBoundingBox();
         state.sweepTargetId = target.getUniqueId();
         state.sweepWorldId = attacker.getWorld().getUID();
-        state.sweepX = (box.getMinX() + box.getMaxX()) * 0.5;
-        state.sweepY = (box.getMinY() + box.getMaxY()) * 0.5;
-        state.sweepZ = (box.getMinZ() + box.getMaxZ()) * 0.5;
+        // Vanilla's sweep volume expands the primary target's bounding box
+        // by about one block horizontally and 0.25 blocks vertically.
+        state.sweepMinX = box.getMinX() - 1.0;
+        state.sweepMaxX = box.getMaxX() + 1.0;
+        state.sweepMinY = box.getMinY() - 0.25;
+        state.sweepMaxY = box.getMaxY() + 0.25;
+        state.sweepMinZ = box.getMinZ() - 1.0;
+        state.sweepMaxZ = box.getMaxZ() + 1.0;
         state.sweepTick = worldTick;
     }
 
@@ -197,13 +200,15 @@ public final class WallHitCheck implements Listener {
         }
 
         BoundingBox box = target.getBoundingBox();
-        double targetX = (box.getMinX() + box.getMaxX()) * 0.5;
-        double targetY = (box.getMinY() + box.getMaxY()) * 0.5;
-        double targetZ = (box.getMinZ() + box.getMaxZ()) * 0.5;
-        double horizontal = Math.hypot(targetX - state.sweepX, targetZ - state.sweepZ);
-
-        return horizontal <= SWEEP_HORIZONTAL_RADIUS
-                && Math.abs(targetY - state.sweepY) <= SWEEP_VERTICAL_RADIUS;
+        // Compare bounding boxes rather than entity centers so sweep hits on
+        // mobs of different heights and at the edges of the vanilla sweep box
+        // are not mistaken for separate wall attacks.
+        return box.getMaxX() >= state.sweepMinX
+                && box.getMinX() <= state.sweepMaxX
+                && box.getMaxY() >= state.sweepMinY
+                && box.getMinY() <= state.sweepMaxY
+                && box.getMaxZ() >= state.sweepMinZ
+                && box.getMinZ() <= state.sweepMaxZ;
     }
 
     private void recordBlockedHit(Player attacker, LivingEntity target, AttackerState state) {
@@ -256,7 +261,9 @@ public final class WallHitCheck implements Listener {
         private boolean flaggedThisWindow;
         private UUID sweepTargetId;
         private UUID sweepWorldId;
-        private double sweepX, sweepY, sweepZ;
+        private double sweepMinX, sweepMaxX;
+        private double sweepMinY, sweepMaxY;
+        private double sweepMinZ, sweepMaxZ;
         private long sweepTick = Long.MIN_VALUE;
 
         private void resetBlockedSequence() {
