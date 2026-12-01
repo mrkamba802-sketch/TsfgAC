@@ -135,10 +135,10 @@ public final class WallHitCheck implements Listener {
         // If server rotation and the attack packet differ slightly, use a much
         // denser fallback grid. Include hitbox edges: a tiny exposed strip must
         // be enough to keep a legitimate hit.
-        double insetX = Math.min(0.015, widthX * 0.02);
-        double insetZ = Math.min(0.015, widthZ * 0.02);
+        double insetX = Math.min(0.001, widthX * 0.002);
+        double insetZ = Math.min(0.001, widthZ * 0.002);
         double[] xs = sampleAxis(minX + insetX, maxX - insetX, 5);
-        double[] ys = sampleAxis(minY + height * 0.03, maxY - height * 0.03, 5);
+        double[] ys = sampleAxis(minY + height * 0.01, maxY - height * 0.01, 3);
         double[] zs = sampleAxis(minZ + insetZ, maxZ - insetZ, 5);
 
         int blockedRays = 0;
