@@ -1,0 +1,274 @@
+package dev.tsfgac.checks.wallhit;
+
+import dev.tsfgac.alerts.AlertManager;
+import org.bukkit.FluidCollisionMode;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Prevents direct melee damage when all sampled paths to the target hitbox
+ * are occluded by block collision shapes. The first blocked hit is cancelled;
+ * alerts require repeated blocked attempts within a short time window.
+ */
+public final class WallHitCheck implements Listener {
+
+    private static final double DEFAULT_RAY_END_PADDING = 0.08;
+    private static final double DEFAULT_MAX_CHECK_DISTANCE = 6.0;
+    private static final double SWEEP_HORIZONTAL_RADIUS = 1.15;
+    private static final double SWEEP_VERTICAL_RADIUS = 0.55;
+
+    private final JavaPlugin plugin;
+    private final AlertManager alerts;
+    private final String checkName;
+    private final int requiredBlockedHits;
+    private final long suspicionWindowNanos;
+    private final double rayEndPadding;
+    private final double maximumCheckDistance;
+    private final boolean ignoreSpectator;
+    private final boolean debug;
+
+    private final Map<UUID, AttackerState> attackers = new HashMap<>();
+
+    public WallHitCheck(JavaPlugin plugin, ConfigurationSection config, AlertManager alerts) {
+        this.plugin = plugin;
+        this.alerts = alerts;
+        this.checkName = config.getString("check-name", "WallHit");
+        this.requiredBlockedHits = Math.max(2, Math.min(10,
+                config.getInt("required-blocked-hits", 3)));
+        this.suspicionWindowNanos = Math.max(250L, Math.min(10_000L,
+                config.getLong("suspicion-window-ms", 2_000L))) * 1_000_000L;
+        this.rayEndPadding = bounded(config, "ray-end-padding",
+                DEFAULT_RAY_END_PADDING, 0.02, 0.20);
+        this.maximumCheckDistance = bounded(config, "maximum-check-distance",
+                DEFAULT_MAX_CHECK_DISTANCE, 3.0, 12.0);
+
+        ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
+        this.ignoreSpectator = exemptions == null || exemptions.getBoolean("spectator", true);
+        ConfigurationSection debugSection = config.getConfigurationSection("debug");
+        this.debug = debugSection != null && debugSection.getBoolean("enabled", false);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player attacker)
+                || !(event.getEntity() instanceof LivingEntity target)
+                || event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                || target == attacker
+                || attacker.isDead()
+                || target.isDead()
+                || !attacker.getWorld().equals(target.getWorld())
+                || (ignoreSpectator && attacker.getGameMode() == GameMode.SPECTATOR)) {
+            return;
+        }
+
+        AttackerState state = attackers.computeIfAbsent(
+                attacker.getUniqueId(), ignored -> new AttackerState());
+        long worldTick = attacker.getWorld().getGameTime();
+
+        // Preserve vanilla sword sweep damage to nearby secondary entities
+        // when the primary target was visible and the sweep conditions matched.
+        if (isSweepCollateral(attacker, target, state, worldTick)) {
+            return;
+        }
+
+        LineOfSightResult visibility = lineOfSightToHitbox(attacker, target);
+        if (visibility == LineOfSightResult.CLEAR) {
+            state.resetBlockedSequence();
+            rememberSweepPrimary(attacker, target, event, state, worldTick);
+            return;
+        }
+        if (visibility == LineOfSightResult.INCONCLUSIVE) {
+            return;
+        }
+
+        // Block damage immediately. Repeated evidence is required only for an alert.
+        event.setCancelled(true);
+        recordBlockedHit(attacker, target, state);
+    }
+
+    private LineOfSightResult lineOfSightToHitbox(Player attacker, LivingEntity target) {
+        Location eye = attacker.getEyeLocation();
+        World world = attacker.getWorld();
+        BoundingBox box = target.getBoundingBox();
+
+        double minX = box.getMinX(), maxX = box.getMaxX();
+        double minY = box.getMinY(), maxY = box.getMaxY();
+        double minZ = box.getMinZ(), maxZ = box.getMaxZ();
+        double centerX = (minX + maxX) * 0.5;
+        double centerY = (minY + maxY) * 0.5;
+        double centerZ = (minZ + maxZ) * 0.5;
+
+        // Sample a 3x3 body grid plus upper/lower center. A visible part of the
+        // hitbox is enough to preserve a legitimate corner peek.
+        double insetX = Math.min(0.12, Math.max(0.015, (maxX - minX) * 0.15));
+        double insetZ = Math.min(0.12, Math.max(0.015, (maxZ - minZ) * 0.15));
+        double[] xs = {minX + insetX, centerX, maxX - insetX};
+        double[] zs = {minZ + insetZ, centerZ, maxZ - insetZ};
+        int blockedRays = 0;
+
+        for (double x : xs) {
+            for (double z : zs) {
+                RayResult ray = traceToPoint(eye, world, x, centerY, z);
+                if (ray == RayResult.CLEAR) return LineOfSightResult.CLEAR;
+                if (ray == RayResult.BLOCKED) blockedRays++;
+            }
+        }
+
+        double upperY = minY + (maxY - minY) * 0.82;
+        double lowerY = minY + (maxY - minY) * 0.18;
+        RayResult upper = traceToPoint(eye, world, centerX, upperY, centerZ);
+        if (upper == RayResult.CLEAR) return LineOfSightResult.CLEAR;
+        if (upper == RayResult.BLOCKED) blockedRays++;
+
+        RayResult lower = traceToPoint(eye, world, centerX, lowerY, centerZ);
+        if (lower == RayResult.CLEAR) return LineOfSightResult.CLEAR;
+        if (lower == RayResult.BLOCKED) blockedRays++;
+
+        return blockedRays > 0 ? LineOfSightResult.BLOCKED : LineOfSightResult.INCONCLUSIVE;
+    }
+
+    private RayResult traceToPoint(Location eye, World world,
+                                   double targetX, double targetY, double targetZ) {
+        Vector direction = new Vector(
+                targetX - eye.getX(), targetY - eye.getY(), targetZ - eye.getZ());
+        double distance = direction.length();
+
+        if (distance <= rayEndPadding) return RayResult.CLEAR;
+        if (distance > maximumCheckDistance) return RayResult.INCONCLUSIVE;
+
+        direction.multiply(1.0 / distance);
+        // Ignore fluids and passable blocks (e.g. tall grass), but respect
+        // collision shapes of glass, panes, fences, doors, slabs and trapdoors.
+        return world.rayTraceBlocks(eye, direction, distance - rayEndPadding,
+                FluidCollisionMode.NEVER, true) == null
+                ? RayResult.CLEAR : RayResult.BLOCKED;
+    }
+
+    private void rememberSweepPrimary(Player attacker, LivingEntity target,
+                                      EntityDamageByEntityEvent event,
+                                      AttackerState state, long worldTick) {
+        ItemStack mainHand = attacker.getInventory().getItemInMainHand();
+        Material held = mainHand.getType();
+        boolean sweepPossible = !event.isCritical()
+                && attacker.isOnGround()
+                && !attacker.isSprinting()
+                && attacker.getAttackCooldown() >= 0.848
+                && held.name().endsWith("_SWORD");
+
+        if (!sweepPossible) {
+            state.clearSweepContext();
+            return;
+        }
+
+        BoundingBox box = target.getBoundingBox();
+        state.sweepTargetId = target.getUniqueId();
+        state.sweepWorldId = attacker.getWorld().getUID();
+        state.sweepX = (box.getMinX() + box.getMaxX()) * 0.5;
+        state.sweepY = (box.getMinY() + box.getMaxY()) * 0.5;
+        state.sweepZ = (box.getMinZ() + box.getMaxZ()) * 0.5;
+        state.sweepTick = worldTick;
+    }
+
+    private boolean isSweepCollateral(Player attacker, LivingEntity target,
+                                      AttackerState state, long worldTick) {
+        if (state.sweepTargetId == null || state.sweepTick != worldTick
+                || !attacker.getWorld().getUID().equals(state.sweepWorldId)
+                || target.getUniqueId().equals(state.sweepTargetId)) {
+            return false;
+        }
+
+        BoundingBox box = target.getBoundingBox();
+        double targetX = (box.getMinX() + box.getMaxX()) * 0.5;
+        double targetY = (box.getMinY() + box.getMaxY()) * 0.5;
+        double targetZ = (box.getMinZ() + box.getMaxZ()) * 0.5;
+        double horizontal = Math.hypot(targetX - state.sweepX, targetZ - state.sweepZ);
+
+        return horizontal <= SWEEP_HORIZONTAL_RADIUS
+                && Math.abs(targetY - state.sweepY) <= SWEEP_VERTICAL_RADIUS;
+    }
+
+    private void recordBlockedHit(Player attacker, LivingEntity target, AttackerState state) {
+        long now = System.nanoTime();
+        if (state.firstBlockedAtNanos == 0L
+                || now - state.firstBlockedAtNanos > suspicionWindowNanos) {
+            state.blockedHits = 0;
+            state.firstBlockedAtNanos = now;
+            state.flaggedThisWindow = false;
+        }
+
+        state.blockedHits++;
+        if (debug) {
+            plugin.getLogger().info("[CWguard debug] " + attacker.getName()
+                    + " check=" + checkName
+                    + " blockedHits=" + state.blockedHits + "/" + requiredBlockedHits
+                    + " target=" + target.getType()
+                    + " reason=blocked-hitbox-ray");
+        }
+
+        if (state.blockedHits >= requiredBlockedHits && !state.flaggedThisWindow) {
+            state.flaggedThisWindow = true;
+            state.violations++;
+            alerts.alert(attacker, checkName, state.violations);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent event) {
+        attackers.remove(event.getPlayer().getUniqueId());
+    }
+
+    public void clear() {
+        attackers.clear();
+    }
+
+    private static double bounded(ConfigurationSection section, String path,
+                                  double fallback, double minimum, double maximum) {
+        double value = section.getDouble(path, fallback);
+        return Double.isFinite(value) ? Math.max(minimum, Math.min(maximum, value)) : fallback;
+    }
+
+    private enum RayResult { CLEAR, BLOCKED, INCONCLUSIVE }
+    private enum LineOfSightResult { CLEAR, BLOCKED, INCONCLUSIVE }
+
+    private static final class AttackerState {
+        private int blockedHits;
+        private int violations;
+        private long firstBlockedAtNanos;
+        private boolean flaggedThisWindow;
+        private UUID sweepTargetId;
+        private UUID sweepWorldId;
+        private double sweepX, sweepY, sweepZ;
+        private long sweepTick = Long.MIN_VALUE;
+
+        private void resetBlockedSequence() {
+            blockedHits = 0;
+            firstBlockedAtNanos = 0L;
+            flaggedThisWindow = false;
+        }
+
+        private void clearSweepContext() {
+            sweepTargetId = null;
+            sweepWorldId = null;
+            sweepTick = Long.MIN_VALUE;
+        }
+    }
+}
