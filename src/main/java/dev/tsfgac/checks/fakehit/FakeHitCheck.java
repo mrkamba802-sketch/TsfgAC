@@ -62,7 +62,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
     private static final double DECOY_BACKWARD_DISTANCE = 1.7;
     private static final double DECOY_SIDE_DISTANCE = 1.7;
-    private static final long DECOY_MOVEMENT_PERIOD_TICKS = 2L;
+    private static final long DECOY_MOVEMENT_PERIOD_TICKS = 1L;
+    private static final double DECOY_MAX_STEP_PER_TICK = 0.36;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -386,9 +387,23 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         Location base = viewer.getLocation();
         for (FakeBot bot : pair.bots) {
             Location next = getDecoyLocation(base, bot);
-            double deltaX = next.getX() - bot.x;
-            double deltaY = next.getY() - bot.y;
-            double deltaZ = next.getZ() - bot.z;
+            double desiredDeltaX = next.getX() - bot.x;
+            double desiredDeltaY = next.getY() - bot.y;
+            double desiredDeltaZ = next.getZ() - bot.z;
+            double distance = Math.sqrt(
+                    desiredDeltaX * desiredDeltaX
+                            + desiredDeltaY * desiredDeltaY
+                            + desiredDeltaZ * desiredDeltaZ
+            );
+            double movementFactor = distance <= DECOY_MAX_STEP_PER_TICK
+                    || distance < 1.0E-8
+                    ? 1.0 : DECOY_MAX_STEP_PER_TICK / distance;
+            double newX = bot.x + desiredDeltaX * movementFactor;
+            double newY = bot.y + desiredDeltaY * movementFactor;
+            double newZ = bot.z + desiredDeltaZ * movementFactor;
+            double deltaX = newX - bot.x;
+            double deltaY = newY - bot.y;
+            double deltaZ = newZ - bot.z;
 
             if (Math.abs(deltaX) > 7.5
                     || Math.abs(deltaY) > 7.5
@@ -399,7 +414,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         viewer,
                         new WrapperPlayServerEntityTeleport(
                                 bot.entityId(),
-                                new Vector3d(next.getX(), next.getY(), next.getZ()),
+                                new Vector3d(newX, newY, newZ),
                                 next.getYaw(),
                                 0.0f,
                                 true
@@ -420,9 +435,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 );
             }
 
-            bot.x = next.getX();
-            bot.y = next.getY();
-            bot.z = next.getZ();
+            bot.x = newX;
+            bot.y = newY;
+            bot.z = newZ;
         }
 
         // Reassert invisibility periodically. SpawnPlayer already sends the
