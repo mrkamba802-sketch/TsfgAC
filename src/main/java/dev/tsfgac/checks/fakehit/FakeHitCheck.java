@@ -2,15 +2,12 @@ package dev.tsfgac.checks.fakehit;
 
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
-import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
-import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
@@ -45,9 +42,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Packet-only decoy-player check.
  *
- * Decoys are sent only to the attacker and never added to the server world.
- * A hit on one of the attacker's active decoy entity IDs is cancelled at the
- * packet layer, flagged, and followed by removal of both decoys.
+ * Targetable player decoys are sent only to the attacker and never added to
+ * the server world. They intentionally remain render-visible: clients and
+ * combat modules commonly filter entities carrying the invisible flag.
+ * A hit on one of the decoy entity IDs is cancelled and flagged.
  *
  * A real melee hit on any living entity (players and mobs) can trigger a
  * decoy pair with a configurable 30-45 percent random chance.
@@ -58,10 +56,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int MAX_FAKE_ENTITY_ID_EXCLUSIVE = 900_001;
     private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 10;
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
-    private static final byte INVISIBLE_METADATA_FLAG = 0x20;
-
-    private static final double DECOY_BACKWARD_DISTANCE = 1.7;
-    private static final double DECOY_SIDE_DISTANCE = 1.7;
+    // Keep every decoy close enough to remain inside common melee reach.
+    private static final double DECOY_BACKWARD_DISTANCE = 1.35;
+    private static final double DECOY_SIDE_DISTANCE = 1.35;
     private static final long DECOY_MOVEMENT_PERIOD_TICKS = 1L;
     private static final double DECOY_MAX_STEP_PER_TICK = 0.36;
 
@@ -209,14 +206,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         try {
             for (FakeBot bot : pair.bots) {
                 sendFakePlayer(player, bot);
-
-                // Re-assert invisibility on the next client tick as a safeguard
-                // against any model state initialized during the spawn packet.
-                plugin.getServer().getScheduler().runTaskLater(
-                        plugin,
-                        () -> resendInvisibleMetadata(ownerId, pair, bot),
-                        1L
-                );
             }
 
             // Keep the decoys in formation around the suspect while they live.
@@ -290,7 +279,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         null,
                         null,
                         0,
-                        true
+                        false
                 );
 
         PacketEvents.getAPI().getPlayerManager().sendPacket(
@@ -321,39 +310,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         new Vector3d(bot.x, bot.y, bot.z),
                         location.getYaw(),
                         0.0f,
-                        invisibleMetadata()
-                )
-        );
-
-        // Keep metadata as a separate follow-up too, so clients that apply
-        // player defaults after the spawn packet cannot briefly show the model.
-        sendInvisibleMetadata(viewer, bot);
-    }
-
-    private void resendInvisibleMetadata(UUID ownerId, ActiveDecoys pair, FakeBot bot) {
-        if (activeDecoys.get(ownerId) != pair || pair.hitDetected.get()) {
-            return;
-        }
-
-        Player viewer = plugin.getServer().getPlayer(ownerId);
-        if (viewer != null && viewer.isOnline()) {
-            sendInvisibleMetadata(viewer, bot);
-        }
-    }
-
-    private List<EntityData<?>> invisibleMetadata() {
-        // Entity flags use a BYTE at metadata index 0. The invisible bit is
-        // included in the initial player-spawn packet to avoid a visible frame.
-        return List.of(
-                new EntityData<>(0, EntityDataTypes.BYTE, INVISIBLE_METADATA_FLAG)
-        );
-    }
-
-    private void sendInvisibleMetadata(Player viewer, FakeBot bot) {
-        PacketEvents.getAPI().getPlayerManager().sendPacket(
-                viewer,
-                new WrapperPlayServerEntityMetadata(
-                        bot.entityId(), invisibleMetadata()
+                        List.of()
                 )
         );
     }
@@ -442,14 +399,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             bot.z = newZ;
         }
 
-        // Reassert invisibility periodically. SpawnPlayer already sends the
-        // invisible flag atomically; this guards against client metadata resets.
         pair.movementTicks++;
-        if (pair.movementTicks % 10 == 0) {
-            for (FakeBot bot : pair.bots) {
-                sendInvisibleMetadata(viewer, bot);
-            }
-        }
     }
 
     private void handleDecoyHit(UUID attackerId, BotReference reference) {
