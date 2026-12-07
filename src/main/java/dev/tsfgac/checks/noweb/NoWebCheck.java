@@ -286,8 +286,7 @@ public final class NoWebCheck implements Listener {
         state.wasInWeb = false;
 
         if (now - state.lastAlertNanos >= alertCooldownNanos) {
-            state.violations++;
-            alerts.alert(player, checkName, state.violations);
+            state.violations = alerts.recordViolation(player, checkName);
             state.lastAlertNanos = now;
         }
 
