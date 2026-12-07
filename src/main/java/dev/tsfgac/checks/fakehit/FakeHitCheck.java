@@ -60,9 +60,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
     // Keep the base model visible, while showing only selected outer skin layers.
     private static final byte PARTIAL_SKIN_LAYERS = 0x2A;
-    // A changed camera heading causes a direct formation reposition. Smaller
-    // heading changes and normal player movement use exact relative movement.
-    private static final double DECOY_DIRECTION_CHANGE_DOT_THRESHOLD = 0.9998;
+    // Reposition on every meaningful camera-heading change so the formation
+    // never sweeps through the viewer's forward field of view.
+    private static final double DECOY_DIRECTION_EPSILON = 1.0E-6;
     private static final double MAX_RELATIVE_MOVE_DISTANCE = 2.0;
 
     // Keep every decoy close enough to remain inside common melee reach.
@@ -409,10 +409,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         Location base = viewer.getLocation();
         Vector backward = initialBackwardDirection(viewer);
-        double directionDot = pair.backwardX * backward.getX()
-                + pair.backwardZ * backward.getZ();
-        boolean headingChanged = directionDot
-                < DECOY_DIRECTION_CHANGE_DOT_THRESHOLD;
+        boolean headingChanged =
+                Math.abs(pair.backwardX - backward.getX()) > DECOY_DIRECTION_EPSILON
+                || Math.abs(pair.backwardZ - backward.getZ()) > DECOY_DIRECTION_EPSILON;
 
         // Update the desired direction on every tick, not only while moving.
         // A camera turn therefore cannot leave the decoys in front of the player.
