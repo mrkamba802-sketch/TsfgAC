@@ -60,9 +60,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
     // Keep the base model visible, while showing only selected outer skin layers.
     private static final byte PARTIAL_SKIN_LAYERS = 0x2A;
-    // Reposition on every meaningful camera-heading change so the formation
-    // never sweeps through the viewer's forward field of view.
-    private static final double DECOY_DIRECTION_EPSILON = 1.0E-6;
+    // A small angular threshold avoids excessive packet churn while keeping
+    // all three decoys safely in the rear half-plane during gradual turns.
+    private static final double DECOY_HEADING_CHANGE_DOT =
+            Math.cos(Math.toRadians(2.0));
     private static final double MAX_RELATIVE_MOVE_DISTANCE = 2.0;
 
     // Keep every decoy close enough to remain inside common melee reach.
@@ -408,23 +409,24 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         Location base = viewer.getLocation();
-        Vector backward = initialBackwardDirection(viewer);
-        boolean headingChanged =
-                Math.abs(pair.backwardX - backward.getX()) > DECOY_DIRECTION_EPSILON
-                || Math.abs(pair.backwardZ - backward.getZ()) > DECOY_DIRECTION_EPSILON;
+        Vector desiredBackward = initialBackwardDirection(viewer);
+        double headingDot = pair.backwardX * desiredBackward.getX()
+                + pair.backwardZ * desiredBackward.getZ();
 
-        // Update the desired direction on every tick, not only while moving.
-        // A camera turn therefore cannot leave the decoys in front of the player.
-        pair.backwardX = backward.getX();
-        pair.backwardZ = backward.getZ();
-
-        if (headingChanged) {
-            // Teleport the formation directly on rotation instead of animating
-            // it through the player's forward field of view.
-            teleportDecoyFormation(viewer, base, pair);
+        if (headingDot < DECOY_HEADING_CHANGE_DOT) {
+            // Do not teleport an existing client entity across the screen:
+            // vanilla interpolates entity teleports, which can visibly sweep
+            // the decoys through the camera's forward view during a 180 turn.
+            // Destroy + respawn at the same entity IDs makes the reposition
+            // discrete while preserving the IDs used by the FakeHit detector.
+            pair.backwardX = desiredBackward.getX();
+            pair.backwardZ = desiredBackward.getZ();
+            respawnDecoyFormation(viewer, base, pair);
             return;
         }
 
+        // Recompute exact world positions every tick. There is deliberately no
+        // movement speed cap: relative packets use the full player delta.
         for (FakeBot bot : pair.bots) {
             Location next = getDecoyLocation(base, bot, pair);
             double deltaX = next.getX() - bot.x;
@@ -438,7 +440,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                     || Math.abs(deltaZ) > 7.5
                     || distanceSquared > MAX_RELATIVE_MOVE_DISTANCE
                     * MAX_RELATIVE_MOVE_DISTANCE) {
-                // Large movement/lag corrections are synchronized immediately.
                 PacketEvents.getAPI().getPlayerManager().sendPacket(
                         viewer,
                         new WrapperPlayServerEntityTeleport(
@@ -449,9 +450,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                                 true
                         )
                 );
-            } else {
-                // Do not cap movement speed: apply the exact per-tick delta so
-                // the fake players keep the same offset while the suspect runs.
+            } else if (distanceSquared > 1.0E-8) {
                 PacketEvents.getAPI().getPlayerManager().sendPacket(
                         viewer,
                         new WrapperPlayServerEntityRelativeMoveAndRotation(
@@ -472,26 +471,55 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
     }
 
-    private void teleportDecoyFormation(
+    private void respawnDecoyFormation(
             Player viewer,
             Location base,
             ActiveDecoys pair
     ) {
+        int[] entityIds = pair.bots.stream()
+                .mapToInt(FakeBot::entityId)
+                .toArray();
+        PacketEvents.getAPI().getPlayerManager().sendPacket(
+                viewer,
+                new WrapperPlayServerDestroyEntities(entityIds)
+        );
+
+        // Keep the profile UUIDs and entity IDs stable so a combat module that
+        // already selected a decoy continues targeting the same ID.
         for (FakeBot bot : pair.bots) {
             Location next = getDecoyLocation(base, bot, pair);
-            PacketEvents.getAPI().getPlayerManager().sendPacket(
-                    viewer,
-                    new WrapperPlayServerEntityTeleport(
-                            bot.entityId(),
-                            new Vector3d(next.getX(), next.getY(), next.getZ()),
-                            next.getYaw(),
-                            0.0f,
-                            true
-                    )
-            );
             bot.x = next.getX();
             bot.y = next.getY();
             bot.z = next.getZ();
+
+            PacketEvents.getAPI().getPlayerManager().sendPacket(
+                    viewer,
+                    new WrapperPlayServerSpawnEntity(
+                            bot.entityId(),
+                            bot.profileId(),
+                            EntityTypes.PLAYER,
+                            new com.github.retrooper.packetevents.protocol.world.Location(
+                                    bot.x, bot.y, bot.z, next.getYaw(), 0.0f
+                            ),
+                            next.getYaw(),
+                            0,
+                            null
+                    )
+            );
+            PacketEvents.getAPI().getPlayerManager().sendPacket(
+                    viewer,
+                    new WrapperPlayServerEntityMetadata(
+                            bot.entityId(), partialSkinMetadata()
+                    )
+            );
+        }
+
+        if (debug) {
+            plugin.getLogger().info("[CWguard debug] " + viewer.getName()
+                    + " check=" + checkName
+                    + " result=formation-respawn-behind"
+                    + " entityIds=" + entityIds[0] + ","
+                    + entityIds[1] + "," + entityIds[2]);
         }
     }
 
