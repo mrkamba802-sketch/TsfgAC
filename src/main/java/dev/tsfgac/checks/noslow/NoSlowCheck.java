@@ -608,11 +608,8 @@ public final class NoSlowCheck implements Listener {
             PlayerState state,
             String evidence
     ) {
-        state.violations++;
-        // Always enqueue each increment. AlertManager applies the cooldown and
-        // drains the queue in FIFO order; local throttling here skipped x2/x3
-        // and caused the next visible message to jump directly to x4.
-        alerts.alert(player, checkName, state.violations);
+        // AlertManager owns the shared VL and applies its 40-second inactivity decay.
+        state.violations = alerts.recordViolation(player, checkName);
         if (debug) {
             plugin.getLogger().info("[CWguard debug] " + player.getName()
                     + " check=" + checkName + " vl=" + state.violations
@@ -623,7 +620,9 @@ public final class NoSlowCheck implements Listener {
     private void clearNoSlowPending(Player player, PlayerState state) {
         int discarded = alerts.clearPending(player, checkName);
         if (discarded > 0) {
-            state.violations = Math.max(0, state.violations - discarded);
+            state.violations = alerts.reduceViolationLevel(
+                    player, checkName, discarded
+            );
         }
     }
 
