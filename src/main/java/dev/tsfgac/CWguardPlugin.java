@@ -2,6 +2,7 @@ package dev.tsfgac;
 
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
+import dev.tsfgac.checks.fakehit.FakeHitCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
@@ -20,6 +21,7 @@ public final class CWguardPlugin extends JavaPlugin {
     private NoWebCheck noWebCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
+    private FakeHitCheck fakeHitCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -99,6 +101,26 @@ public final class CWguardPlugin extends JavaPlugin {
             noSlowCheck = new NoSlowCheck(this, noSlowConfig, alertManager);
         }
 
+        // Add defaults for existing installations without overwriting their
+        // existing settings. FakeHit is opt-in enabled on first upgrade.
+        ConfigurationSection fakeHitConfig = checksConfig.getConfigurationSection("fake-hit");
+        if (fakeHitConfig == null) {
+            fakeHitConfig = checksConfig.createSection("fake-hit");
+            fakeHitConfig.set("enabled", true);
+            fakeHitConfig.set("check-name", "FakeHit");
+            fakeHitConfig.set("minimum-spawn-chance", 0.30);
+            fakeHitConfig.set("maximum-spawn-chance", 0.45);
+            fakeHitConfig.set("minimum-base-lifetime-ticks", 2);
+            fakeHitConfig.set("maximum-base-lifetime-ticks", 3);
+            fakeHitConfig.set("maximum-lifetime-ticks", 10);
+            fakeHitConfig.set("ping-ticks-divisor", 50);
+            fakeHitConfig.set("debug.enabled", false);
+            saveConfig();
+        }
+        if (fakeHitConfig.getBoolean("enabled", true)) {
+            fakeHitCheck = new FakeHitCheck(this, fakeHitConfig, alertManager);
+        }
+
         if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
                     new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
@@ -106,7 +128,7 @@ public final class CWguardPlugin extends JavaPlugin {
             );
         }
 
-        if (airStuckCheck != null || noFallCheck != null) {
+        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -117,6 +139,10 @@ public final class CWguardPlugin extends JavaPlugin {
                 packetCheckManager.registerCheck(noFallCheck);
                 noFallCheck.start();
                 getLogger().info("NoFall packet check enabled.");
+            }
+            if (fakeHitCheck != null) {
+                packetCheckManager.registerCheck(fakeHitCheck);
+                getLogger().info("FakeHit packet check enabled.");
             }
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);
@@ -139,8 +165,14 @@ public final class CWguardPlugin extends JavaPlugin {
             getLogger().info("WallHit melee occlusion check enabled.");
         }
 
+        if (fakeHitCheck != null) {
+            getServer().getPluginManager().registerEvents(fakeHitCheck, this);
+            getLogger().info("FakeHit decoy check enabled.");
+        }
+
         if (airStuckCheck == null && noFallCheck == null
-                && noWebCheck == null && noSlowCheck == null && wallHitCheck == null) {
+                && noWebCheck == null && noSlowCheck == null
+                && wallHitCheck == null && fakeHitCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -169,6 +201,9 @@ public final class CWguardPlugin extends JavaPlugin {
         }
         if (wallHitCheck != null) {
             wallHitCheck.clear();
+        }
+        if (fakeHitCheck != null) {
+            fakeHitCheck.clear();
         }
         if (alertManager != null) {
             alertManager.clear();
