@@ -7,6 +7,12 @@ description: CWguard anti-cheat for Paper and compatible servers
 depend:
   - packetevents
 
+commands:
+  cwguard:
+    description: Reload CWguard configuration and checks
+    usage: /cwguard reload
+    permission: cwguard.admin
+
 permissions:
   cwguard.alerts:
     description: Receive CWguard detection alerts
