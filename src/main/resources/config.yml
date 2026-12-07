@@ -269,12 +269,10 @@ checks:
     minimum-spawn-chance: 0.30
     maximum-spawn-chance: 0.45
 
-    # Two invisible client-only player decoys are created: one behind the
-    # attacker and one at the side. Lifetime is base ticks plus ping / divisor.
-    minimum-base-lifetime-ticks: 2
-    maximum-base-lifetime-ticks: 3
-    maximum-lifetime-ticks: 10
-    ping-ticks-divisor: 50
+    # Two invisible client-only survival players appear for 10 seconds (200 ticks).
+    # Their random tab-list ping is independently selected from 1 to 120 ms.
+    lifetime-ticks: 200
+    maximum-fake-ping-ms: 120
 
     debug:
       enabled: false
