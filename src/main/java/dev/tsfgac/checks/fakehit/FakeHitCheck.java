@@ -56,8 +56,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
     private static final int MIN_FAKE_ENTITY_ID = 100_000;
     private static final int MAX_FAKE_ENTITY_ID_EXCLUSIVE = 900_001;
-    private static final int PLAYER_INFO_PING = 50;
+    private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 10;
+    private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
     private static final byte INVISIBLE_METADATA_FLAG = 0x20;
+    private static final byte HIDDEN_SKIN_PARTS = 0x00;
 
     private static final double DECOY_BEHIND_DISTANCE_MIN = 1.5;
     private static final double DECOY_BEHIND_DISTANCE_MAX = 2.0;
@@ -69,10 +71,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private final String checkName;
     private final double minimumSpawnChance;
     private final double maximumSpawnChance;
-    private final int minimumBaseLifetimeTicks;
-    private final int maximumBaseLifetimeTicks;
-    private final int maximumLifetimeTicks;
-    private final int pingTicksDivisor;
+    private final int lifetimeTicks;
+    private final int maximumFakePingMs;
     private final boolean debug;
 
     private final ConcurrentHashMap<UUID, ActiveDecoys> activeDecoys =
@@ -98,18 +98,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 config, "maximum-spawn-chance", 0.45,
                 this.minimumSpawnChance, 0.45
         );
-        this.minimumBaseLifetimeTicks = Math.max(
-                2, Math.min(3, config.getInt("minimum-base-lifetime-ticks", 2))
+        this.lifetimeTicks = Math.max(
+                1, Math.min(1200, config.getInt(
+                        "lifetime-ticks", DEFAULT_DECOY_LIFETIME_TICKS
+                ))
         );
-        this.maximumBaseLifetimeTicks = Math.max(
-                this.minimumBaseLifetimeTicks,
-                Math.min(3, config.getInt("maximum-base-lifetime-ticks", 3))
-        );
-        this.maximumLifetimeTicks = Math.max(
-                2, Math.min(10, config.getInt("maximum-lifetime-ticks", 10))
-        );
-        this.pingTicksDivisor = Math.max(
-                25, Math.min(100, config.getInt("ping-ticks-divisor", 50))
+        this.maximumFakePingMs = Math.max(
+                1, Math.min(DEFAULT_MAX_FAKE_PING_MS, config.getInt(
+                        "maximum-fake-ping-ms", DEFAULT_MAX_FAKE_PING_MS
+                ))
         );
 
         org.bukkit.configuration.ConfigurationSection debugSection =
@@ -229,20 +226,18 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         try {
             for (FakeBot bot : pair.bots) {
                 sendFakePlayer(player, bot);
+
+                // Re-assert invisibility on the next client tick as a safeguard
+                // against any model state initialized during the spawn packet.
+                plugin.getServer().getScheduler().runTaskLater(
+                        plugin,
+                        () -> resendInvisibleMetadata(ownerId, pair, bot),
+                        1L
+                );
             }
 
-            // Bukkit's Player and scheduler APIs are not used asynchronously.
-            // Packet sends and state cleanup remain on the server thread.
-            int ping = Math.max(0,
-                    PacketEvents.getAPI().getPlayerManager().getPing(player));
-            int baseTicks = random.nextInt(
-                    minimumBaseLifetimeTicks, maximumBaseLifetimeTicks + 1
-            );
-            int lifetimeTicks = Math.min(
-                    maximumLifetimeTicks,
-                    baseTicks + ping / pingTicksDivisor
-            );
-
+            // Ten seconds at the normal 20 server ticks per second.
+            // Decoy latency is randomized separately and never extends lifetime.
             pair.removalTask = plugin.getServer().getScheduler().runTaskLater(
                     plugin,
                     () -> removeDecoys(ownerId, pair, true),
@@ -253,7 +248,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName
                         + " spawned=2"
-                        + " ping=" + ping
+                        + " ping1=" + pair.bots.get(0).pingMs()
+                        + " ping2=" + pair.bots.get(1).pingMs()
                         + " lifetimeTicks=" + lifetimeTicks);
             }
         } catch (RuntimeException exception) {
@@ -275,10 +271,12 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         UUID profileId = UUID.randomUUID();
         String profileName = "Player" + random.nextInt(100_000, 1_000_000);
+        int pingMs = random.nextInt(1, maximumFakePingMs + 1);
         return new FakeBot(
                 entityId,
                 profileId,
                 profileName,
+                pingMs,
                 location.getX(),
                 location.getY(),
                 location.getZ(),
@@ -294,7 +292,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 new WrapperPlayServerPlayerInfoUpdate.PlayerInfo(
                         profile,
                         true,
-                        PLAYER_INFO_PING,
+                        bot.pingMs(),
                         GameMode.SURVIVAL,
                         null,
                         null,
@@ -325,8 +323,24 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 )
         );
 
+        sendInvisibleMetadata(viewer, bot);
+    }
+
+    private void resendInvisibleMetadata(UUID ownerId, ActiveDecoys pair, FakeBot bot) {
+        if (activeDecoys.get(ownerId) != pair || pair.hitDetected.get()) {
+            return;
+        }
+
+        Player viewer = plugin.getServer().getPlayer(ownerId);
+        if (viewer != null && viewer.isOnline()) {
+            sendInvisibleMetadata(viewer, bot);
+        }
+    }
+
+    private void sendInvisibleMetadata(Player viewer, FakeBot bot) {
         List<EntityData<?>> metadata = List.of(
-                new EntityData<>(0, EntityDataTypes.BYTE, INVISIBLE_METADATA_FLAG)
+                new EntityData<>(0, EntityDataTypes.BYTE, INVISIBLE_METADATA_FLAG),
+                new EntityData<>(16, EntityDataTypes.BYTE, HIDDEN_SKIN_PARTS)
         );
         PacketEvents.getAPI().getPlayerManager().sendPacket(
                 viewer,
@@ -437,6 +451,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             int entityId,
             UUID profileId,
             String profileName,
+            int pingMs,
             double x,
             double y,
             double z,
