@@ -235,7 +235,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         getServer().getPluginManager().disablePlugin(this);
         reloadConfig();
         getServer().getPluginManager().enablePlugin(this);
-        sender.sendMessage("§aCWguard успешно перезагружен.");
+        if (isEnabled()) {
+            sender.sendMessage("§aCWguard успешно перезагружен.");
+        } else {
+            sender.sendMessage("§cНе удалось включить CWguard после перезагрузки. Проверь консоль.");
+        }
         return true;
     }
 
@@ -268,5 +272,16 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (alertManager != null) {
             alertManager.clear();
         }
+
+        // Clear references so /cwguard reload can rebuild only enabled checks.
+        alertManager = null;
+        airStuckCheck = null;
+        noFallCheck = null;
+        noWebCheck = null;
+        noSlowCheck = null;
+        wallHitCheck = null;
+        fakeHitCheck = null;
+        packetCheckManager = null;
+        packetEventsHook = null;
     }
 }
