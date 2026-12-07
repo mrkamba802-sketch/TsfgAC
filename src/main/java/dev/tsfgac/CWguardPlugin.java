@@ -118,13 +118,15 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             fakeHitConfig.set("check-name", "FakeHit");
             fakeHitConfig.set("minimum-spawn-chance", 0.30);
             fakeHitConfig.set("maximum-spawn-chance", 0.45);
-            fakeHitConfig.set("lifetime-ticks", 200);
+            fakeHitConfig.set("lifetime-ticks", 120);
             fakeHitConfig.set("maximum-fake-ping-ms", 120);
             fakeHitConfig.set("debug.enabled", false);
         }
 
-        if (!fakeHitConfig.contains("lifetime-ticks")) {
-            fakeHitConfig.set("lifetime-ticks", 200);
+        if (!fakeHitConfig.contains("lifetime-ticks")
+                || fakeHitConfig.getInt("lifetime-ticks", 120) == 200) {
+            // Migrate the previous 10-second default to the requested 6 seconds.
+            fakeHitConfig.set("lifetime-ticks", 120);
             fakeHitConfigChanged = true;
         }
         if (!fakeHitConfig.contains("maximum-fake-ping-ms")) {
