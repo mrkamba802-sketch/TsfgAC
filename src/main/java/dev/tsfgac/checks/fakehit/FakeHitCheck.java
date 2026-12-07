@@ -200,9 +200,11 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         BotReference behindReference = new BotReference(ownerId, behindBot, pair);
-        BotReference sideReference = new BotReference(ownerId, sideBot, pair);
+        BotReference leftReference = new BotReference(ownerId, leftBot, pair);
+        BotReference rightReference = new BotReference(ownerId, rightBot, pair);
         decoysByEntityId.put(behindBot.entityId(), behindReference);
-        decoysByEntityId.put(sideBot.entityId(), sideReference);
+        decoysByEntityId.put(leftBot.entityId(), leftReference);
+        decoysByEntityId.put(rightBot.entityId(), rightReference);
 
         try {
             for (FakeBot bot : pair.bots) {
