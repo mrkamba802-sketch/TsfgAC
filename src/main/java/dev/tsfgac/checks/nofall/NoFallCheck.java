@@ -357,8 +357,7 @@ public final class NoFallCheck implements PacketCheck {
 
             if (flagged) {
                 double detectedFallDistance = state.tracker.getFallDistance();
-                state.violations++;
-                alerts.alert(player, checkName, state.violations);
+                state.violations = alerts.recordViolation(player, checkName);
 
                 if (debug) {
                     plugin.getLogger().info(
