@@ -1,0 +1,22 @@
+name: CWguard
+version: ${project.version}
+main: dev.tsfgac.CWguardPlugin
+api-version: '1.21'
+author: ClacyWorld
+description: CWguard anti-cheat for Paper and compatible servers
+depend:
+  - packetevents
+
+commands:
+  cwguard:
+    description: Reload CWguard configuration and checks
+    usage: /cwguard reload
+    permission: cwguard.admin
+
+permissions:
+  cwguard.alerts:
+    description: Receive CWguard detection alerts
+    default: op
+  cwguard.admin:
+    description: Reload CWguard configuration
+    default: op

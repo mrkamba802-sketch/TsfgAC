@@ -1,0 +1,284 @@
+# CWguard by ClacyWorld
+# All distances are measured in Minecraft blocks.
+# Tick values are server ticks (20 ticks ~= 1 second at 20 TPS).
+
+general:
+  debug: false
+  # Punishment behavior is controlled separately under each check.
+
+alerts:
+  enabled: true
+  permission: "cwguard.alerts"
+  send-to-console: true
+  # Each violation count is queued and sent separately in order.
+  # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
+  cooldown-seconds: 3.0
+  # Supported placeholders: {player}, {check}, {violations}
+  format: "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
+
+checks:
+  air-stuck:
+    enabled: true
+    check-name: "AirStuck"
+
+    minimum-still-ticks: 8
+    minimum-airborne-ticks: 4
+    repeat-flag-interval-ticks: 20
+
+    vertical-delta-epsilon: 0.0001
+    horizontal-motion-threshold: 0.01
+    full-stationary-distance: 0.0001
+    downward-evidence-delta: 0.02
+    minimum-fall-distance: 0.25
+
+    support-tolerance: 0.08
+    support-surface-epsilon: 0.02
+
+    grace-after-velocity-ticks: 10
+    grace-after-teleport-ticks: 20
+    grace-after-respawn-ticks: 20
+
+    maximum-sample-interval-ms: 150
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      levitation: true
+      slow-falling: true
+      no-gravity: true
+      special-blocks: true
+
+    # Send players suspected of AirStuck back to the last server-confirmed
+    # position where they were standing before the jump.
+    punishment:
+      return-to-jump-origin: true
+
+    debug:
+      enabled: false
+
+  no-fall:
+    enabled: true
+    check-name: "NoFall"
+
+    # Require a meaningful fall before inspecting grounded claims.
+    # Vanilla fall damage begins after the safe-fall distance; this threshold
+    # is intentionally slightly above that to avoid tiny edge/step cases.
+    minimum-fall-distance: 3.5
+    downward-step-epsilon: 0.002
+    upward-reset-threshold: 0.08
+
+    # Count distinct server ticks, not raw packets, to avoid packet-rate bias.
+    minimum-airborne-ticks: 5
+    required-ground-claims: 2
+
+    # Exact server collision-shape support tolerance around the player's feet.
+    support-tolerance: 0.10
+    support-surface-epsilon: 0.025
+
+    grace-after-velocity-ticks: 12
+    grace-after-teleport-ticks: 20
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      levitation: true
+      slow-falling: true
+      mitigation-blocks: true
+      no-gravity: true
+
+    # Blocks/fluids treated as a fall-damage mitigation context.
+    # Slime/honey are also checked via exact support collision shapes.
+    mitigation-blocks:
+      - COBWEB
+      - SLIME_BLOCK
+      - HONEY_BLOCK
+      - HAY_BLOCK
+      - POWDER_SNOW
+      - BUBBLE_COLUMN
+      - SWEET_BERRY_BUSH
+      - SCAFFOLDING
+      - WATER
+      - LAVA
+
+    # On a confirmed NoFall flag, repeatedly lift the player, then force a
+    # controlled descent and apply a FALL damage source on a real landing.
+    punishment:
+      enabled: true
+      rise-ticks: 8
+      rise-per-tick: 0.8
+      fall-step-per-tick: 0.75
+      maximum-fall-ticks: 160
+      damage-multiplier: 1.0
+      maximum-damage: 20.0
+
+    debug:
+      enabled: false
+
+  no-web:
+    enabled: true
+    check-name: "NoWeb"
+
+    # Speed potion levels and legitimate attribute modifiers are included
+    # in the effective movement-speed attribute.
+    horizontal-tolerance-multiplier: 1.25
+    entry-tolerance-multiplier: 2.2
+    horizontal-allowance: 0.035
+
+    # Vertical movement is checked separately. The first contact segment is
+    # lenient to account for momentum before the player enters the web.
+    vertical-limit-per-tick: 0.28
+    minimum-web-traversal-fraction: 0.15
+
+    # Severe movement is flagged immediately; ordinary suspicious movement
+    # needs multiple movement samples.
+    severe-multiplier: 2.75
+    severe-minimum-web-distance: 0.60
+    required-suspicious-samples: 2
+
+    # A confirmed bypass is rolled back to the last safe position.
+    setback-enabled: true
+    # Alert pacing is configured globally under alerts.cooldown-seconds.
+
+    # Teleports/velocity changes and very large discontinuities are inconclusive.
+    maximum-movement-distance: 12.0
+    velocity-grace-ms: 500
+    teleport-grace-ms: 1000
+    minimum-evidence-interval-ms: 35
+    maximum-evidence-gap-ms: 350
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      swimming: true
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
+
+  no-slow:
+    enabled: true
+    check-name: "NoSlow"
+
+    # Vanilla item-use slowdown is modeled as a fraction of normal movement.
+    # Speed potion levels are included through the effective movement attribute.
+    vanilla-slowdown-factor: 0.20
+    movement-tolerance-multiplier: 1.25
+    base-allowance: 0.012
+
+    # Small local allowances for sprinting and airborne/jump movement.
+    sprint-allowance-multiplier: 1.25
+    airborne-allowance-multiplier: 1.20
+    # Tiny additive margin only while standing on ice-type blocks.
+    ice-extra-allowance: 0.008
+
+    # Water uses a slightly tighter baseline than before. Real movement
+    # bonuses from Depth Strider and Dolphin's Grace are accounted for below.
+    water-allowance-multiplier: 1.08
+    water-current-allowance: 0.015
+    # Maximum extra allowance at WATER_MOVEMENT_EFFICIENCY=1 (Depth Strider III).
+    water-efficiency-allowance-multiplier: 1.35
+    # Dolphin's Grace is a strong vanilla swimming bonus; Depth Strider stacks
+    # with it, so it receives a separate, bounded allowance.
+    dolphins-grace-allowance-multiplier: 2.5
+    dolphins-grace-depth-strider-allowance-multiplier: 6.9
+
+    # While NoSlow suspicion is active, food/drink consumption is cancelled.
+    block-eating-while-suspicious: true
+
+    # Ice retains momentum through its slipperiness; the check predicts that
+    # momentum rather than disabling NoSlow on ice.
+    maximum-sample-movement: 2.5
+
+    # Explosion and hit impulses seed a decaying motion model; they are not
+    # a blanket bypass. Impulse speed is clamped before entering the model.
+    maximum-impulse-speed: 2.0
+    impulse-model-ticks: 12
+
+    # Wait through initial sprint momentum, then require consistent excess
+    # movement over multiple server ticks before interrupting food use.
+    required-suspicious-ticks: 5
+    minimum-food-use-ticks: 28
+    fast-use-retry-lock-ticks: 10
+    alert-cooldown-ms: 3000
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      # Legacy swimming/liquid exemptions do not disable water detection.
+      swimming: false
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
+
+  wall-hit:
+    enabled: true
+    check-name: "WallHit"
+
+    # Cancel every fully occluded melee hit. Send an alert only after this
+    # many blocked attempts occur within the configured suspicion window.
+    required-blocked-hits: 3
+    suspicion-window-ms: 2000
+
+    # Small endpoint padding keeps a target touching a wall from being
+    # mistaken for a wall obstruction. The actual block collision shape is used.
+    ray-end-padding: 0.025
+    maximum-check-distance: 6.0
+
+    exemptions:
+      spectator: true
+
+    debug:
+      enabled: false
+
+  fake-hit:
+    enabled: true
+    check-name: "FakeHit"
+
+    # A random chance between these limits is rolled after a melee attack packet.
+    minimum-spawn-chance: 0.30
+    maximum-spawn-chance: 0.45
+
+    # Three targetable client-only survival players appear for 6 seconds (120 ticks).
+    # They use the viewer's skin and selected outer skin layers for a ghost-like look.
+    # The group stays behind the viewer's horizontal camera direction.
+    # Rotation is captured from PlayerMoveEvent on the server thread.
+    # Turns destroy and respawn the
+    # client-only entities at the new rear position using the same entity IDs.
+    # Normal movement follows with uncapped, exact per-tick relative deltas.
+    # Random tab-list ping is independently 1..120 ms.
+    lifetime-ticks: 120
+    maximum-fake-ping-ms: 120
+
+    debug:
+      enabled: false
