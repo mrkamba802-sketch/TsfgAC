@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.EnumSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -59,7 +60,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 10;
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
     private static final byte INVISIBLE_METADATA_FLAG = 0x20;
-    private static final byte HIDDEN_SKIN_PARTS = 0x00;
 
     private static final double DECOY_BEHIND_DISTANCE_MIN = 1.5;
     private static final double DECOY_BEHIND_DISTANCE_MAX = 2.0;
@@ -303,7 +303,14 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         PacketEvents.getAPI().getPlayerManager().sendPacket(
                 viewer,
                 new WrapperPlayServerPlayerInfoUpdate(
-                        WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER,
+                        EnumSet.of(
+                                WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER,
+                                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_GAME_MODE,
+                                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED,
+                                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LATENCY,
+                                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LIST_ORDER,
+                                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_HAT
+                        ),
                         playerInfo
                 )
         );
@@ -338,9 +345,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     }
 
     private void sendInvisibleMetadata(Player viewer, FakeBot bot) {
+        // Entity flags are a BYTE at metadata index 0. Do not write player
+        // metadata index 16: on 1.21.4 it is the integer score field (VarInt).
         List<EntityData<?>> metadata = List.of(
-                new EntityData<>(0, EntityDataTypes.BYTE, INVISIBLE_METADATA_FLAG),
-                new EntityData<>(16, EntityDataTypes.BYTE, HIDDEN_SKIN_PARTS)
+                new EntityData<>(0, EntityDataTypes.BYTE, INVISIBLE_METADATA_FLAG)
         );
         PacketEvents.getAPI().getPlayerManager().sendPacket(
                 viewer,
