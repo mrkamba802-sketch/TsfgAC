@@ -4,6 +4,7 @@ import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
+import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
@@ -13,7 +14,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDe
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityRelativeMoveAndRotation;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import dev.tsfgac.alerts.AlertManager;
@@ -37,6 +38,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Optional;
 import java.util.EnumSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -249,6 +251,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         + " ping1=" + pair.bots.get(0).pingMs()
                         + " ping2=" + pair.bots.get(1).pingMs()
                         + " ping3=" + pair.bots.get(2).pingMs()
+                        + " entityIds=" + behindBot.entityId() + ","
+                        + leftBot.entityId() + "," + rightBot.entityId()
                         + " lifetimeTicks=" + lifetimeTicks);
             }
         } catch (RuntimeException exception) {
@@ -322,13 +326,25 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         PacketEvents.getAPI().getPlayerManager().sendPacket(
                 viewer,
-                new WrapperPlayServerSpawnPlayer(
+                new WrapperPlayServerSpawnEntity(
                         bot.entityId(),
-                        bot.profileId(),
+                        Optional.of(bot.profileId()),
+                        EntityTypes.PLAYER,
                         new Vector3d(bot.x, bot.y, bot.z),
-                        location.getYaw(),
                         0.0f,
-                        partialSkinMetadata()
+                        location.getYaw(),
+                        location.getYaw(),
+                        0,
+                        Optional.of(new Vector3d(0.0, 0.0, 0.0))
+                )
+        );
+
+        // In 1.20.2+ player entities are created with Spawn Entity. Their
+        // skin-part customization is sent as a separate entity metadata packet.
+        PacketEvents.getAPI().getPlayerManager().sendPacket(
+                viewer,
+                new WrapperPlayServerEntityMetadata(
+                        bot.entityId(), partialSkinMetadata()
                 )
         );
     }
