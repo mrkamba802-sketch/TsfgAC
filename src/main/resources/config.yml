@@ -270,8 +270,9 @@ checks:
     maximum-spawn-chance: 0.45
 
     # Three targetable client-only survival players appear for 10 seconds (200 ticks).
-    # They are intentionally render-visible so Aura modules do not filter them
-    # as invisible entities. Random tab-list ping is independently 1..120 ms.
+    # Decoys alternate visible/invisible states in two-tick phases.
+    # Their trailing direction follows horizontal movement, not camera yaw.
+    # Random tab-list ping is independently 1..120 ms.
     lifetime-ticks: 200
     maximum-fake-ping-ms: 120
 
