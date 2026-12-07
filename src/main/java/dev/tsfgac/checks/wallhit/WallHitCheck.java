@@ -301,8 +301,7 @@ public final class WallHitCheck implements Listener {
 
         if (state.blockedHits >= requiredBlockedHits && !state.flaggedThisWindow) {
             state.flaggedThisWindow = true;
-            state.violations++;
-            alerts.alert(attacker, checkName, state.violations);
+            state.violations = alerts.recordViolation(attacker, checkName);
         }
     }
 
