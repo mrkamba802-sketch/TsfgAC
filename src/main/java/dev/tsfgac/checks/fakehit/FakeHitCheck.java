@@ -60,16 +60,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
     // Keep the base model visible, while showing only selected outer skin layers.
     private static final byte PARTIAL_SKIN_LAYERS = 0x2A;
-    private static final double LOOK_DOT_THRESHOLD = 0.82;
-    private static final double LOOK_MAX_DISTANCE = 10.0;
-    private static final int GAZE_RETREAT_HOLD_TICKS = 10;
-    private static final int FAST_TURN_HOLD_TICKS = 5;
+    // A changed camera heading causes a direct formation reposition. Smaller
+    // heading changes and normal player movement use exact relative movement.
+    private static final double DECOY_DIRECTION_CHANGE_DOT_THRESHOLD = 0.9998;
+    private static final double MAX_RELATIVE_MOVE_DISTANCE = 2.0;
 
     // Keep every decoy close enough to remain inside common melee reach.
     private static final double DECOY_BACKWARD_DISTANCE = 1.35;
     private static final double DECOY_SIDE_DISTANCE = 1.35;
     private static final long DECOY_MOVEMENT_PERIOD_TICKS = 1L;
-    private static final double DECOY_MAX_STEP_PER_TICK = 0.36;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -78,7 +77,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private final double maximumSpawnChance;
     private final int lifetimeTicks;
     private final int maximumFakePingMs;
-    private final double fastTurnThresholdDegrees;
     private final boolean debug;
 
     private final ConcurrentHashMap<UUID, ActiveDecoys> activeDecoys =
@@ -113,10 +111,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         "maximum-fake-ping-ms", DEFAULT_MAX_FAKE_PING_MS
                 ))
         );
-        this.fastTurnThresholdDegrees = bounded(
-                config, "fast-turn-threshold-degrees", 12.0, 1.0, 90.0
-        );
-
         org.bukkit.configuration.ConfigurationSection debugSection =
                 config.getConfigurationSection("debug");
         this.debug = debugSection != null && debugSection.getBoolean("enabled", false);
@@ -198,18 +192,13 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 reservedIds, 0.95, 0.95
         );
 
-        // Track the player's horizontal movement direction rather than camera yaw.
-        // Head turns while stationary therefore cannot pull the bots in front.
+        // The formation is always placed opposite the viewer's horizontal
+        // camera direction, including when the player is standing still.
         Vector initialBackward = initialBackwardDirection(player);
-        Location initialPosition = player.getLocation();
         ActiveDecoys pair = new ActiveDecoys(
                 List.of(behindBot, leftBot, rightBot),
                 initialBackward.getX(),
-                initialBackward.getZ(),
-                initialPosition.getYaw(),
-                initialPosition.getX(),
-                initialPosition.getY(),
-                initialPosition.getZ()
+                initialBackward.getZ()
         );
         if (activeDecoys.putIfAbsent(ownerId, pair) != null) {
             return;
@@ -232,7 +221,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 );
             }
 
-            // Keep the decoys in formation around the suspect while they live.
+            // Recompute the behind-player formation every server tick.
             pair.movementTask = plugin.getServer().getScheduler().runTaskTimer(
                     plugin,
                     () -> updateDecoyPositions(ownerId, pair),
@@ -376,13 +365,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     }
 
     private Vector initialBackwardDirection(Player player) {
-        Vector movement = player.getVelocity().clone().setY(0.0);
-        if (movement.lengthSquared() > 0.0004) {
-            return movement.normalize().multiply(-1.0);
-        }
-
-        // Initial fallback only. After spawn, head yaw is never used again
-        // to position the decoys.
+        // Bukkit's yaw convention matches the backward vector used here:
+        // sin(yaw), -cos(yaw) is opposite the horizontal look direction.
         double yawRadians = Math.toRadians(player.getLocation().getYaw());
         return new Vector(
                 Math.sin(yawRadians), 0.0, -Math.cos(yawRadians)
@@ -424,113 +408,51 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         Location base = viewer.getLocation();
+        Vector backward = initialBackwardDirection(viewer);
+        double directionDot = pair.backwardX * backward.getX()
+                + pair.backwardZ * backward.getZ();
+        boolean headingChanged = directionDot
+                < DECOY_DIRECTION_CHANGE_DOT_THRESHOLD;
 
-        // Follow sharp camera turns immediately. The formation stays behind
-        // the current view direction, so a legitimate flick/spin does not leave
-        // the decoys sweeping across the player's screen. Entity IDs are kept.
-        double yawDelta = wrappedYawDelta(base.getYaw() - pair.lastPlayerYaw);
-        pair.lastPlayerYaw = base.getYaw();
-        if (Math.abs(yawDelta) >= fastTurnThresholdDegrees) {
-            Vector look = viewer.getEyeLocation().getDirection().setY(0.0);
-            if (look.lengthSquared() > 0.0004) {
-                look.normalize().multiply(-1.0);
-                pair.backwardX = look.getX();
-                pair.backwardZ = look.getZ();
-                pair.gazeRetreatTicks = FAST_TURN_HOLD_TICKS;
-                teleportDecoyFormation(viewer, base, pair);
-                pair.lastPlayerX = base.getX();
-                pair.lastPlayerY = base.getY();
-                pair.lastPlayerZ = base.getZ();
+        // Update the desired direction on every tick, not only while moving.
+        // A camera turn therefore cannot leave the decoys in front of the player.
+        pair.backwardX = backward.getX();
+        pair.backwardZ = backward.getZ();
 
-                if (debug) {
-                    plugin.getLogger().info("[CWguard debug] " + viewer.getName()
-                            + " check=" + checkName
-                            + " result=fast-turn-follow"
-                            + " yawDelta=" + String.format(java.util.Locale.ROOT, "%.1f", yawDelta)
-                            + " threshold=" + fastTurnThresholdDegrees);
-                }
-                return;
-            }
+        if (headingChanged) {
+            // Teleport the formation directly on rotation instead of animating
+            // it through the player's forward field of view.
+            teleportDecoyFormation(viewer, base, pair);
+            return;
         }
-
-        // When the player's view cone reaches a decoy, instantly move the
-        // entire group to the opposite side of the camera direction. This keeps
-        // the bait out of a legitimate player's screen while preserving IDs.
-        if (isLookingAtAnyDecoy(viewer, pair)) {
-            Vector look = viewer.getEyeLocation().getDirection().setY(0.0);
-            if (look.lengthSquared() > 0.0004) {
-                look.normalize().multiply(-1.0);
-                pair.backwardX = look.getX();
-                pair.backwardZ = look.getZ();
-                pair.gazeRetreatTicks = GAZE_RETREAT_HOLD_TICKS;
-                teleportDecoyFormation(viewer, base, pair);
-                pair.lastPlayerX = base.getX();
-                pair.lastPlayerY = base.getY();
-                pair.lastPlayerZ = base.getZ();
-
-                if (debug) {
-                    plugin.getLogger().info("[CWguard debug] " + viewer.getName()
-                            + " check=" + checkName
-                            + " result=gaze-retreat"
-                            + " holdTicks=" + pair.gazeRetreatTicks);
-                }
-                return;
-            }
-        }
-
-        double playerDeltaX = base.getX() - pair.lastPlayerX;
-        double playerDeltaZ = base.getZ() - pair.lastPlayerZ;
-        double playerDistanceSquared =
-                playerDeltaX * playerDeltaX + playerDeltaZ * playerDeltaZ;
-
-        if (pair.gazeRetreatTicks > 0) {
-            pair.gazeRetreatTicks--;
-        } else if (playerDistanceSquared > 0.0004 && playerDistanceSquared < 16.0) {
-            double inverseLength = 1.0 / Math.sqrt(playerDistanceSquared);
-            pair.backwardX = -playerDeltaX * inverseLength;
-            pair.backwardZ = -playerDeltaZ * inverseLength;
-        }
-
-        pair.lastPlayerX = base.getX();
-        pair.lastPlayerY = base.getY();
-        pair.lastPlayerZ = base.getZ();
 
         for (FakeBot bot : pair.bots) {
             Location next = getDecoyLocation(base, bot, pair);
-            double desiredDeltaX = next.getX() - bot.x;
-            double desiredDeltaY = next.getY() - bot.y;
-            double desiredDeltaZ = next.getZ() - bot.z;
-            double distance = Math.sqrt(
-                    desiredDeltaX * desiredDeltaX
-                            + desiredDeltaY * desiredDeltaY
-                            + desiredDeltaZ * desiredDeltaZ
-            );
-            double movementFactor = distance <= DECOY_MAX_STEP_PER_TICK
-                    || distance < 1.0E-8
-                    ? 1.0 : DECOY_MAX_STEP_PER_TICK / distance;
-            double newX = bot.x + desiredDeltaX * movementFactor;
-            double newY = bot.y + desiredDeltaY * movementFactor;
-            double newZ = bot.z + desiredDeltaZ * movementFactor;
-            double deltaX = newX - bot.x;
-            double deltaY = newY - bot.y;
-            double deltaZ = newZ - bot.z;
+            double deltaX = next.getX() - bot.x;
+            double deltaY = next.getY() - bot.y;
+            double deltaZ = next.getZ() - bot.z;
+            double distanceSquared = deltaX * deltaX
+                    + deltaY * deltaY + deltaZ * deltaZ;
 
             if (Math.abs(deltaX) > 7.5
                     || Math.abs(deltaY) > 7.5
-                    || Math.abs(deltaZ) > 7.5) {
-                // A teleport/large server correction is rare; resync the
-                // client-side remote entity rather than overflowing relative move.
+                    || Math.abs(deltaZ) > 7.5
+                    || distanceSquared > MAX_RELATIVE_MOVE_DISTANCE
+                    * MAX_RELATIVE_MOVE_DISTANCE) {
+                // Large movement/lag corrections are synchronized immediately.
                 PacketEvents.getAPI().getPlayerManager().sendPacket(
                         viewer,
                         new WrapperPlayServerEntityTeleport(
                                 bot.entityId(),
-                                new Vector3d(newX, newY, newZ),
+                                new Vector3d(next.getX(), next.getY(), next.getZ()),
                                 next.getYaw(),
                                 0.0f,
                                 true
                         )
                 );
             } else {
+                // Do not cap movement speed: apply the exact per-tick delta so
+                // the fake players keep the same offset while the suspect runs.
                 PacketEvents.getAPI().getPlayerManager().sendPacket(
                         viewer,
                         new WrapperPlayServerEntityRelativeMoveAndRotation(
@@ -545,41 +467,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 );
             }
 
-            bot.x = newX;
-            bot.y = newY;
-            bot.z = newZ;
+            bot.x = next.getX();
+            bot.y = next.getY();
+            bot.z = next.getZ();
         }
-
-    }
-
-    private double wrappedYawDelta(double delta) {
-        while (delta <= -180.0) delta += 360.0;
-        while (delta > 180.0) delta -= 360.0;
-        return delta;
-    }
-
-    private boolean isLookingAtAnyDecoy(Player viewer, ActiveDecoys pair) {
-        Location eyes = viewer.getEyeLocation();
-        Vector look = eyes.getDirection().normalize();
-        double maximumDistanceSquared = LOOK_MAX_DISTANCE * LOOK_MAX_DISTANCE;
-
-        for (FakeBot bot : pair.bots) {
-            Vector toBot = new Vector(
-                    bot.x - eyes.getX(),
-                    bot.y + 0.9 - eyes.getY(),
-                    bot.z - eyes.getZ()
-            );
-            double distanceSquared = toBot.lengthSquared();
-            if (distanceSquared < 0.01 || distanceSquared > maximumDistanceSquared) {
-                continue;
-            }
-
-            toBot.multiply(1.0 / Math.sqrt(distanceSquared));
-            if (look.dot(toBot) >= LOOK_DOT_THRESHOLD) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void teleportDecoyFormation(
@@ -773,27 +664,14 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private volatile BukkitTask movementTask;
         private double backwardX;
         private double backwardZ;
-        private double lastPlayerX;
-        private double lastPlayerY;
-        private double lastPlayerZ;
-        private float lastPlayerYaw;
-        private int gazeRetreatTicks;
         private ActiveDecoys(
                 List<FakeBot> bots,
                 double backwardX,
-                double backwardZ,
-                float playerYaw,
-                double playerX,
-                double playerY,
-                double playerZ
+                double backwardZ
         ) {
             this.bots = bots;
             this.backwardX = backwardX;
             this.backwardZ = backwardZ;
-            this.lastPlayerYaw = playerYaw;
-            this.lastPlayerX = playerX;
-            this.lastPlayerY = playerY;
-            this.lastPlayerZ = playerZ;
         }
     }
 }
