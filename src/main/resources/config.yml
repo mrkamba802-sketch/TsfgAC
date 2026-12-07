@@ -272,9 +272,10 @@ checks:
     # Three targetable client-only survival players appear for 6 seconds (120 ticks).
     # They use the viewer's skin and selected outer skin layers for a ghost-like look.
     # The group stays behind the viewer's horizontal camera direction.
-    # On a turn the client-side entities are destroyed and respawned at the
-    # new rear position using the same IDs to avoid interpolation across screen.
-    # While the viewer moves, the group follows with exact per-tick deltas.
+    # Rotation comes from PlayerMoveEvent and is applied on the next server tick.
+    # Turns destroy and respawn the
+    # client-only entities at the new rear position using the same entity IDs.
+    # Normal movement follows with uncapped, exact per-tick relative deltas.
     # Random tab-list ping is independently 1..120 ms.
     lifetime-ticks: 120
     maximum-fake-ping-ms: 120
