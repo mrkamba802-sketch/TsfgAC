@@ -345,8 +345,7 @@ public final class AirStuckCheck implements PacketCheck {
             );
 
             if (candidate) {
-                state.violations++;
-                alerts.alert(player, checkName, state.violations);
+                state.violations = alerts.recordViolation(player, checkName);
 
                 Location launchPosition = state.lastGroundedLocation;
                 if (returnToJumpOrigin
