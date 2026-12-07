@@ -3,6 +3,9 @@ package dev.tsfgac.alerts;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -12,14 +15,17 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Sends every violation count in order. If a player/check produces x1, x2,
- * x3 while the interval is active, each value is queued and later sent
- * separately. Callers that discard pending evidence can reconcile their
- * violation counter using the number returned by clearPending.
+ * Central violation-level and alert queue manager.
+ *
+ * A check's VL is increased on every confirmed violation. After 40 seconds
+ * without another violation it decays by one, repeating every 40 seconds
+ * until it reaches zero.
  *
  * All public methods are expected to be called on the server thread.
  */
-public final class AlertManager {
+public final class AlertManager implements Listener {
+
+    private static final long VIOLATION_DECAY_TICKS = 20L * 40L;
 
     private final JavaPlugin plugin;
     private final boolean enabled;
@@ -48,15 +54,120 @@ public final class AlertManager {
         this.cooldownNanos = (long) (Math.max(0.0, cooldownSeconds) * 1_000_000_000L);
     }
 
+    /**
+     * Adds one violation to this player's VL for the named check, resets its
+     * decay timer, queues the resulting count and returns the current VL.
+     */
+    public int recordViolation(Player target, String checkName) {
+        if (target == null || !target.isOnline()) {
+            return 0;
+        }
+
+        AlertKey key = new AlertKey(target.getUniqueId(), checkName);
+        AlertState state = states.computeIfAbsent(key, ignored -> new AlertState());
+        if (state.violations < Integer.MAX_VALUE) {
+            state.violations++;
+        }
+        scheduleDecay(key, state);
+
+        if (enabled) {
+            state.pendingViolations.addLast(state.violations);
+            dispatchNext(target, checkName, state);
+        }
+        return state.violations;
+    }
+
+    /**
+     * Compatibility method for callers that already supply a VL value.
+     * New checks should use recordViolation so all counters stay in sync.
+     */
+    @Deprecated
     public void alert(Player target, String checkName, int violations) {
-        if (!enabled || !target.isOnline() || violations < 1) {
+        if (!enabled || target == null || !target.isOnline() || violations < 1) {
             return;
         }
 
         AlertKey key = new AlertKey(target.getUniqueId(), checkName);
         AlertState state = states.computeIfAbsent(key, ignored -> new AlertState());
+        state.violations = Math.max(state.violations, violations);
+        scheduleDecay(key, state);
         state.pendingViolations.addLast(violations);
         dispatchNext(target, checkName, state);
+    }
+
+    public int getViolationLevel(Player target, String checkName) {
+        if (target == null) {
+            return 0;
+        }
+        AlertState state = states.get(new AlertKey(target.getUniqueId(), checkName));
+        return state == null ? 0 : state.violations;
+    }
+
+    /**
+     * Rolls back pending NoSlow alerts when its suspicious movement evidence
+     * is invalidated. This does not reset the 40-second inactivity timer.
+     */
+    public int reduceViolationLevel(Player target, String checkName, int amount) {
+        if (target == null || amount <= 0) {
+            return getViolationLevel(target, checkName);
+        }
+
+        AlertKey key = new AlertKey(target.getUniqueId(), checkName);
+        AlertState state = states.get(key);
+        if (state == null) {
+            return 0;
+        }
+
+        state.violations = Math.max(0, state.violations - amount);
+        if (state.violations == 0 && state.decayTask != null) {
+            state.decayTask.cancel();
+            state.decayTask = null;
+        }
+        cleanupIfIdle(key, state);
+        return state.violations;
+    }
+
+    private void scheduleDecay(AlertKey key, AlertState state) {
+        if (state.decayTask != null) {
+            state.decayTask.cancel();
+            state.decayTask = null;
+        }
+        if (state.violations <= 0) {
+            return;
+        }
+
+        state.decayTask = Bukkit.getScheduler().runTaskLater(
+                plugin,
+                () -> decayOneLevel(key, state),
+                VIOLATION_DECAY_TICKS
+        );
+    }
+
+    private void decayOneLevel(AlertKey key, AlertState state) {
+        if (states.get(key) != state) {
+            return;
+        }
+
+        state.decayTask = null;
+        if (state.violations > 0) {
+            state.violations--;
+        }
+
+        if (state.violations > 0) {
+            // Keep reducing by one every 40 seconds while the check stays quiet.
+            scheduleDecay(key, state);
+        } else {
+            cleanupIfIdle(key, state);
+        }
+    }
+
+    private void cleanupIfIdle(AlertKey key, AlertState state) {
+        if (state.violations == 0
+                && state.pendingViolations.isEmpty()
+                && state.pendingTask == null
+                && state.decayTask == null) {
+            states.remove(key, state);
+        }
     }
 
     private void dispatchNext(Player target, String checkName, AlertState state) {
@@ -66,6 +177,7 @@ public final class AlertManager {
 
         if (!target.isOnline()) {
             state.pendingViolations.clear();
+            cleanupIfIdle(new AlertKey(target.getUniqueId(), checkName), state);
             return;
         }
 
@@ -89,6 +201,8 @@ public final class AlertManager {
 
         if (!state.pendingViolations.isEmpty()) {
             dispatchNext(target, checkName, state);
+        } else {
+            cleanupIfIdle(new AlertKey(target.getUniqueId(), checkName), state);
         }
     }
 
@@ -113,25 +227,31 @@ public final class AlertManager {
     }
 
     /**
-     * Drops queued alerts for one check when its evidence becomes legitimate.
+     * Drops queued alerts for one check without changing its accumulated VL.
      *
-     * @return the number of queued violation counts discarded. The check can
-     * subtract this value from its own VL so the next delivered alert remains
-     * sequential (for example x1, x2, x3 rather than x1, x2, x4).
+     * @return the number of queued violation counts discarded.
      */
     public int clearPending(Player target, String checkName) {
+        if (target == null) {
+            return 0;
+        }
+
         AlertKey key = new AlertKey(target.getUniqueId(), checkName);
-        AlertState state = states.remove(key);
+        AlertState state = states.get(key);
         if (state == null) {
             return 0;
         }
 
         int discarded = state.pendingViolations.size();
+        state.pendingViolations.clear();
+
         BukkitTask task = state.pendingTask;
         if (task != null) {
             task.cancel();
+            state.pendingTask = null;
         }
-        state.pendingViolations.clear();
+
+        cleanupIfIdle(key, state);
         return discarded;
     }
 
@@ -140,29 +260,41 @@ public final class AlertManager {
             if (!entry.getKey().playerId().equals(playerId)) {
                 return false;
             }
-
-            BukkitTask task = entry.getValue().pendingTask;
-            if (task != null) {
-                task.cancel();
-            }
+            cancelTasks(entry.getValue());
             return true;
         });
     }
 
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        remove(event.getPlayer().getUniqueId());
+    }
+
     public void clear() {
         for (AlertState state : states.values()) {
-            if (state.pendingTask != null) {
-                state.pendingTask.cancel();
-            }
+            cancelTasks(state);
         }
         states.clear();
+    }
+
+    private void cancelTasks(AlertState state) {
+        if (state.pendingTask != null) {
+            state.pendingTask.cancel();
+            state.pendingTask = null;
+        }
+        if (state.decayTask != null) {
+            state.decayTask.cancel();
+            state.decayTask = null;
+        }
     }
 
     private record AlertKey(UUID playerId, String checkName) {}
 
     private static final class AlertState {
         private final ArrayDeque<Integer> pendingViolations = new ArrayDeque<>();
+        private int violations;
         private long nextAllowedNanos;
         private BukkitTask pendingTask;
+        private BukkitTask decayTask;
     }
 }
