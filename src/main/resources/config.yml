@@ -272,7 +272,10 @@ checks:
     # Three targetable client-only survival players appear for 6 seconds (120 ticks).
     # They use the viewer's skin and selected outer skin layers for a ghost-like look.
     # When the viewer looks toward a decoy, the group instantly retreats behind
-    # the opposite side of the view direction and holds there briefly.
+    # the opposite side of the view direction. Sharp camera turns also move the
+    # formation behind the new view direction, preserving the fake entity IDs.
+    # Degrees of yaw change per server tick that trigger immediate follow.
+    fast-turn-threshold-degrees: 12.0
     # Random tab-list ping is independently 1..120 ms.
     lifetime-ticks: 120
     maximum-fake-ping-ms: 120
