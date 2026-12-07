@@ -49,8 +49,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * combat modules commonly filter entities carrying the invisible flag.
  * A hit on one of the decoy entity IDs is cancelled and flagged.
  *
- * A real melee hit on any living entity (players and mobs) can trigger a
- * decoy pair with a configurable 30-45 percent random chance.
+ * A client melee attack packet can trigger a decoy trio with a configurable
+ * random chance, including when a region/plugin cancels the later damage event.
  */
 public final class FakeHitCheck implements PacketCheck, Listener {
 
