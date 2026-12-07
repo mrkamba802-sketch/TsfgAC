@@ -188,10 +188,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 reservedIds, DECOY_BACKWARD_DISTANCE, 0.0
         );
         FakeBot leftBot = createFakeBot(
-                reservedIds, 0.20, -DECOY_SIDE_DISTANCE
+                reservedIds, 0.95, -0.95
         );
         FakeBot rightBot = createFakeBot(
-                reservedIds, 0.20, DECOY_SIDE_DISTANCE
+                reservedIds, 0.95, 0.95
         );
 
         // Track the player's horizontal movement direction rather than camera yaw.
@@ -355,7 +355,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         double offsetZ = pair.backwardZ * bot.backwardOffset
                 + rightZ * bot.sideOffset;
 
-        return base.clone().add(offsetX, 0.0, offsetZ);
+        Location location = base.clone().add(offsetX, 0.0, offsetZ);
+        // Keep the fake player's body facing the stored movement direction,
+        // never the suspect's live camera/head yaw.
+        float movementYaw = (float) Math.toDegrees(
+                Math.atan2(pair.backwardX, -pair.backwardZ)
+        );
+        location.setYaw(movementYaw);
+        location.setPitch(0.0f);
+        return location;
     }
 
     private void updateDecoyPositions(UUID ownerId, ActiveDecoys pair) {
