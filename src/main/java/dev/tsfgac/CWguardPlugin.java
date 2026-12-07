@@ -104,6 +104,7 @@ public final class CWguardPlugin extends JavaPlugin {
         // Add defaults for existing installations without overwriting their
         // existing settings. FakeHit is opt-in enabled on first upgrade.
         ConfigurationSection fakeHitConfig = checksConfig.getConfigurationSection("fake-hit");
+        boolean fakeHitConfigChanged = fakeHitConfig == null;
         if (fakeHitConfig == null) {
             fakeHitConfig = checksConfig.createSection("fake-hit");
             fakeHitConfig.set("enabled", true);
@@ -115,7 +116,6 @@ public final class CWguardPlugin extends JavaPlugin {
             fakeHitConfig.set("debug.enabled", false);
         }
 
-        boolean fakeHitConfigChanged = false;
         if (!fakeHitConfig.contains("lifetime-ticks")) {
             fakeHitConfig.set("lifetime-ticks", 200);
             fakeHitConfigChanged = true;
@@ -136,7 +136,7 @@ public final class CWguardPlugin extends JavaPlugin {
                 fakeHitConfigChanged = true;
             }
         }
-        if (fakeHitConfigChanged || !getConfig().isSet("checks.fake-hit.lifetime-ticks")) {
+        if (fakeHitConfigChanged) {
             saveConfig();
         }
 
