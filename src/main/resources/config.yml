@@ -260,3 +260,21 @@ checks:
 
     debug:
       enabled: false
+
+  fake-hit:
+    enabled: true
+    check-name: "FakeHit"
+
+    # A random chance between these limits is rolled after a real melee hit.
+    minimum-spawn-chance: 0.30
+    maximum-spawn-chance: 0.45
+
+    # Two invisible client-only player decoys are created: one behind the
+    # attacker and one at the side. Lifetime is base ticks plus ping / divisor.
+    minimum-base-lifetime-ticks: 2
+    maximum-base-lifetime-ticks: 3
+    maximum-lifetime-ticks: 10
+    ping-ticks-divisor: 50
+
+    debug:
+      enabled: false
