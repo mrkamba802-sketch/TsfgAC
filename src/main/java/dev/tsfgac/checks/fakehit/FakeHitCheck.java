@@ -57,11 +57,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
     private static final int MIN_FAKE_ENTITY_ID = 100_000;
     private static final int MAX_FAKE_ENTITY_ID_EXCLUSIVE = 900_001;
-    private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 10;
+    private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 6;
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
-    private static final byte INVISIBLE_FLAG = 0x20;
-    private static final byte BASE_SKIN_ONLY = 0x00;
-    private static final int VISIBILITY_PHASE_TICKS = 2;
+    // Keep the base model visible, while showing only selected outer skin layers.
+    private static final byte PARTIAL_SKIN_LAYERS = 0x2A;
 
     // Keep every decoy close enough to remain inside common melee reach.
     private static final double DECOY_BACKWARD_DISTANCE = 1.35;
@@ -220,6 +219,11 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         try {
             for (FakeBot bot : pair.bots) {
                 sendFakePlayer(player, bot, pair);
+                plugin.getServer().getScheduler().runTaskLater(
+                        plugin,
+                        () -> resendPartialSkinMetadata(ownerId, pair, bot),
+                        2L
+                );
             }
 
             // Keep the decoys in formation around the suspect while they live.
@@ -324,7 +328,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         new Vector3d(bot.x, bot.y, bot.z),
                         location.getYaw(),
                         0.0f,
-                        visibilityMetadata(false)
+                        partialSkinMetadata()
                 )
         );
     }
@@ -448,34 +452,33 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             bot.z = newZ;
         }
 
-        pair.movementTicks++;
-        boolean shouldBeHidden =
-                ((pair.movementTicks / VISIBILITY_PHASE_TICKS) & 1) == 1;
-        if (shouldBeHidden != pair.hidden) {
-            pair.hidden = shouldBeHidden;
-            for (FakeBot bot : pair.bots) {
-                sendVisibilityMetadata(viewer, bot, shouldBeHidden);
-            }
-        }
     }
 
-    private List<EntityData<?>> visibilityMetadata(boolean hidden) {
-        byte flags = hidden ? INVISIBLE_FLAG : 0x00;
-        // Player skin-part flags are BYTE metadata index 17 in 1.21.4.
-        // Index 16 is the VarInt score field and must not be written as BYTE.
+    private List<EntityData<?>> partialSkinMetadata() {
+        // Player model-part customization is BYTE metadata index 17 in 1.21.4.
+        // Entity flags index 0 is intentionally omitted: bots are never invisible.
         return List.of(
-                new EntityData<>(0, EntityDataTypes.BYTE, flags),
-                new EntityData<>(17, EntityDataTypes.BYTE, BASE_SKIN_ONLY)
+                new EntityData<>(17, EntityDataTypes.BYTE, PARTIAL_SKIN_LAYERS)
         );
     }
 
-    private void sendVisibilityMetadata(Player viewer, FakeBot bot, boolean hidden) {
-        PacketEvents.getAPI().getPlayerManager().sendPacket(
-                viewer,
-                new WrapperPlayServerEntityMetadata(
-                        bot.entityId(), visibilityMetadata(hidden)
-                )
-        );
+    private void resendPartialSkinMetadata(
+            UUID ownerId,
+            ActiveDecoys pair,
+            FakeBot bot
+    ) {
+        if (activeDecoys.get(ownerId) != pair || pair.hitDetected.get()) {
+            return;
+        }
+        Player viewer = plugin.getServer().getPlayer(ownerId);
+        if (viewer != null && viewer.isOnline()) {
+            PacketEvents.getAPI().getPlayerManager().sendPacket(
+                    viewer,
+                    new WrapperPlayServerEntityMetadata(
+                            bot.entityId(), partialSkinMetadata()
+                    )
+            );
+        }
     }
 
     private void handleDecoyHit(UUID attackerId, BotReference reference) {
@@ -620,9 +623,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private double lastPlayerX;
         private double lastPlayerY;
         private double lastPlayerZ;
-        private int movementTicks;
-        private boolean hidden;
-
         private ActiveDecoys(
                 List<FakeBot> bots,
                 double backwardX,
