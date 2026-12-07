@@ -10,10 +10,12 @@ import dev.tsfgac.checks.wallhit.WallHitCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.java.JavaPlugin;
 
-public final class CWguardPlugin extends JavaPlugin {
+public final class CWguardPlugin extends JavaPlugin implements org.bukkit.command.CommandExecutor {
 
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
@@ -28,6 +30,10 @@ public final class CWguardPlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         saveDefaultConfig();
+
+        if (getCommand("cwguard") != null) {
+            getCommand("cwguard").setExecutor(this);
+        }
 
         ConfigurationSection alertConfig = getConfig().getConfigurationSection("alerts");
         if (alertConfig == null) {
@@ -45,6 +51,7 @@ public final class CWguardPlugin extends JavaPlugin {
                 alertConfig.getBoolean("send-to-console", true),
                 Math.max(0.0, alertConfig.getDouble("cooldown-seconds", 3.0))
         );
+        getServer().getPluginManager().registerEvents(alertManager, this);
 
         ConfigurationSection airStuckConfig =
                 getConfig().getConfigurationSection("checks.air-stuck");
@@ -200,6 +207,36 @@ public final class CWguardPlugin extends JavaPlugin {
         }
 
         getLogger().info("CWguard by ClacyWorld enabled.");
+    }
+
+
+    @Override
+    public boolean onCommand(
+            CommandSender sender,
+            Command command,
+            String label,
+            String[] args
+    ) {
+        if (!command.getName().equalsIgnoreCase("cwguard")) {
+            return false;
+        }
+        if (!sender.hasPermission("cwguard.admin")) {
+            sender.sendMessage("§cУ тебя нет прав на эту команду.");
+            return true;
+        }
+        if (args.length != 1 || !args[0].equalsIgnoreCase("reload")) {
+            sender.sendMessage("§eИспользование: /cwguard reload");
+            return true;
+        }
+
+        sender.sendMessage("§eПерезагружаю конфигурацию и проверки CWguard...");
+        // Disable/enable the plugin through Bukkit so every check, packet
+        // listener and scheduled task is recreated from the refreshed config.
+        getServer().getPluginManager().disablePlugin(this);
+        reloadConfig();
+        getServer().getPluginManager().enablePlugin(this);
+        sender.sendMessage("§aCWguard успешно перезагружен.");
+        return true;
     }
 
     @Override
