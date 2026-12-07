@@ -63,6 +63,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final double LOOK_DOT_THRESHOLD = 0.82;
     private static final double LOOK_MAX_DISTANCE = 10.0;
     private static final int GAZE_RETREAT_HOLD_TICKS = 10;
+    private static final int FAST_TURN_HOLD_TICKS = 5;
 
     // Keep every decoy close enough to remain inside common melee reach.
     private static final double DECOY_BACKWARD_DISTANCE = 1.35;
@@ -77,6 +78,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private final double maximumSpawnChance;
     private final int lifetimeTicks;
     private final int maximumFakePingMs;
+    private final double fastTurnThresholdDegrees;
     private final boolean debug;
 
     private final ConcurrentHashMap<UUID, ActiveDecoys> activeDecoys =
@@ -110,6 +112,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 1, Math.min(DEFAULT_MAX_FAKE_PING_MS, config.getInt(
                         "maximum-fake-ping-ms", DEFAULT_MAX_FAKE_PING_MS
                 ))
+        );
+        this.fastTurnThresholdDegrees = bounded(
+                config, "fast-turn-threshold-degrees", 12.0, 1.0, 90.0
         );
 
         org.bukkit.configuration.ConfigurationSection debugSection =
@@ -201,6 +206,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 List.of(behindBot, leftBot, rightBot),
                 initialBackward.getX(),
                 initialBackward.getZ(),
+                initialPosition.getYaw(),
                 initialPosition.getX(),
                 initialPosition.getY(),
                 initialPosition.getZ()
@@ -419,6 +425,34 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         Location base = viewer.getLocation();
 
+        // Follow sharp camera turns immediately. The formation stays behind
+        // the current view direction, so a legitimate flick/spin does not leave
+        // the decoys sweeping across the player's screen. Entity IDs are kept.
+        double yawDelta = wrappedYawDelta(base.getYaw() - pair.lastPlayerYaw);
+        pair.lastPlayerYaw = base.getYaw();
+        if (Math.abs(yawDelta) >= fastTurnThresholdDegrees) {
+            Vector look = viewer.getEyeLocation().getDirection().setY(0.0);
+            if (look.lengthSquared() > 0.0004) {
+                look.normalize().multiply(-1.0);
+                pair.backwardX = look.getX();
+                pair.backwardZ = look.getZ();
+                pair.gazeRetreatTicks = FAST_TURN_HOLD_TICKS;
+                teleportDecoyFormation(viewer, base, pair);
+                pair.lastPlayerX = base.getX();
+                pair.lastPlayerY = base.getY();
+                pair.lastPlayerZ = base.getZ();
+
+                if (debug) {
+                    plugin.getLogger().info("[CWguard debug] " + viewer.getName()
+                            + " check=" + checkName
+                            + " result=fast-turn-follow"
+                            + " yawDelta=" + String.format(java.util.Locale.ROOT, "%.1f", yawDelta)
+                            + " threshold=" + fastTurnThresholdDegrees);
+                }
+                return;
+            }
+        }
+
         // When the player's view cone reaches a decoy, instantly move the
         // entire group to the opposite side of the camera direction. This keeps
         // the bait out of a legitimate player's screen while preserving IDs.
@@ -516,6 +550,12 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             bot.z = newZ;
         }
 
+    }
+
+    private double wrappedYawDelta(double delta) {
+        while (delta <= -180.0) delta += 360.0;
+        while (delta > 180.0) delta -= 360.0;
+        return delta;
     }
 
     private boolean isLookingAtAnyDecoy(Player viewer, ActiveDecoys pair) {
@@ -736,11 +776,13 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private double lastPlayerX;
         private double lastPlayerY;
         private double lastPlayerZ;
+        private float lastPlayerYaw;
         private int gazeRetreatTicks;
         private ActiveDecoys(
                 List<FakeBot> bots,
                 double backwardX,
                 double backwardZ,
+                float playerYaw,
                 double playerX,
                 double playerY,
                 double playerZ
@@ -748,6 +790,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             this.bots = bots;
             this.backwardX = backwardX;
             this.backwardZ = backwardZ;
+            this.lastPlayerYaw = playerYaw;
             this.lastPlayerX = playerX;
             this.lastPlayerY = playerY;
             this.lastPlayerZ = playerZ;
