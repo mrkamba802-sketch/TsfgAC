@@ -269,11 +269,11 @@ checks:
     minimum-spawn-chance: 0.30
     maximum-spawn-chance: 0.45
 
-    # Three targetable client-only survival players appear for 10 seconds (200 ticks).
-    # Decoys alternate visible/invisible states in two-tick phases.
+    # Three targetable client-only survival players appear for 6 seconds (120 ticks).
+    # The base model is always visible; only selected outer skin layers are rendered.
     # Their trailing direction follows horizontal movement, not camera yaw.
     # Random tab-list ping is independently 1..120 ms.
-    lifetime-ticks: 200
+    lifetime-ticks: 120
     maximum-fake-ping-ms: 120
 
     debug:
