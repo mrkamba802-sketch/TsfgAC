@@ -110,13 +110,36 @@ public final class CWguardPlugin extends JavaPlugin {
             fakeHitConfig.set("check-name", "FakeHit");
             fakeHitConfig.set("minimum-spawn-chance", 0.30);
             fakeHitConfig.set("maximum-spawn-chance", 0.45);
-            fakeHitConfig.set("minimum-base-lifetime-ticks", 2);
-            fakeHitConfig.set("maximum-base-lifetime-ticks", 3);
-            fakeHitConfig.set("maximum-lifetime-ticks", 10);
-            fakeHitConfig.set("ping-ticks-divisor", 50);
+            fakeHitConfig.set("lifetime-ticks", 200);
+            fakeHitConfig.set("maximum-fake-ping-ms", 120);
             fakeHitConfig.set("debug.enabled", false);
+        }
+
+        boolean fakeHitConfigChanged = false;
+        if (!fakeHitConfig.contains("lifetime-ticks")) {
+            fakeHitConfig.set("lifetime-ticks", 200);
+            fakeHitConfigChanged = true;
+        }
+        if (!fakeHitConfig.contains("maximum-fake-ping-ms")) {
+            fakeHitConfig.set("maximum-fake-ping-ms", 120);
+            fakeHitConfigChanged = true;
+        }
+        String[] obsoleteFakeHitSettings = {
+                "minimum-base-lifetime-ticks",
+                "maximum-base-lifetime-ticks",
+                "maximum-lifetime-ticks",
+                "ping-ticks-divisor"
+        };
+        for (String obsoleteSetting : obsoleteFakeHitSettings) {
+            if (fakeHitConfig.contains(obsoleteSetting)) {
+                fakeHitConfig.set(obsoleteSetting, null);
+                fakeHitConfigChanged = true;
+            }
+        }
+        if (fakeHitConfigChanged || !getConfig().isSet("checks.fake-hit.lifetime-ticks")) {
             saveConfig();
         }
+
         if (fakeHitConfig.getBoolean("enabled", true)) {
             fakeHitCheck = new FakeHitCheck(this, fakeHitConfig, alertManager);
         }
