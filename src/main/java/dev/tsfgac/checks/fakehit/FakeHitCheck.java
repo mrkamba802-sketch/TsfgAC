@@ -2,12 +2,15 @@ package dev.tsfgac.checks.fakehit;
 
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
@@ -56,6 +59,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final int MAX_FAKE_ENTITY_ID_EXCLUSIVE = 900_001;
     private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 10;
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
+    private static final byte INVISIBLE_FLAG = 0x20;
+    private static final byte BASE_SKIN_ONLY = 0x00;
+    private static final int VISIBILITY_PHASE_TICKS = 2;
+
     // Keep every decoy close enough to remain inside common melee reach.
     private static final double DECOY_BACKWARD_DISTANCE = 1.35;
     private static final double DECOY_SIDE_DISTANCE = 1.35;
@@ -187,11 +194,18 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 reservedIds, 0.20, DECOY_SIDE_DISTANCE
         );
 
-        // All three decoys are client-only remote player entities. Their
-        // positions are recomputed around the suspect on the server thread.
-        ActiveDecoys pair = new ActiveDecoys(List.of(
-                behindBot, leftBot, rightBot
-        ));
+        // Track the player's horizontal movement direction rather than camera yaw.
+        // Head turns while stationary therefore cannot pull the bots in front.
+        Vector initialBackward = initialBackwardDirection(player);
+        Location initialPosition = player.getLocation();
+        ActiveDecoys pair = new ActiveDecoys(
+                List.of(behindBot, leftBot, rightBot),
+                initialBackward.getX(),
+                initialBackward.getZ(),
+                initialPosition.getX(),
+                initialPosition.getY(),
+                initialPosition.getZ()
+        );
         if (activeDecoys.putIfAbsent(ownerId, pair) != null) {
             return;
         }
@@ -205,7 +219,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         try {
             for (FakeBot bot : pair.bots) {
-                sendFakePlayer(player, bot);
+                sendFakePlayer(player, bot, pair);
             }
 
             // Keep the decoys in formation around the suspect while they live.
@@ -267,7 +281,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         );
     }
 
-    private void sendFakePlayer(Player viewer, FakeBot bot) {
+    private void sendFakePlayer(Player viewer, FakeBot bot, ActiveDecoys pair) {
         UserProfile profile = new UserProfile(bot.profileId(), bot.profileName());
 
         WrapperPlayServerPlayerInfoUpdate.PlayerInfo playerInfo =
@@ -297,7 +311,7 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 )
         );
 
-        Location location = getDecoyLocation(viewer.getLocation(), bot);
+        Location location = getDecoyLocation(viewer.getLocation(), bot, pair);
         bot.x = location.getX();
         bot.y = location.getY();
         bot.z = location.getZ();
@@ -310,26 +324,38 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         new Vector3d(bot.x, bot.y, bot.z),
                         location.getYaw(),
                         0.0f,
-                        List.of()
+                        visibilityMetadata(false)
                 )
         );
     }
 
-    private Location getDecoyLocation(Location base, FakeBot bot) {
-        double yawRadians = Math.toRadians(base.getYaw());
+    private Vector initialBackwardDirection(Player player) {
+        Vector movement = player.getVelocity().clone().setY(0.0);
+        if (movement.lengthSquared() > 0.0004) {
+            return movement.normalize().multiply(-1.0);
+        }
 
-        // Minecraft yaw 0 faces +Z. The formation is horizontal and follows
-        // the suspect's current direction without copying their pitch.
-        Vector backward = new Vector(
+        // Initial fallback only. After spawn, head yaw is never used again
+        // to position the decoys.
+        double yawRadians = Math.toRadians(player.getLocation().getYaw());
+        return new Vector(
                 Math.sin(yawRadians), 0.0, -Math.cos(yawRadians)
         );
-        Vector right = new Vector(
-                Math.cos(yawRadians), 0.0, Math.sin(yawRadians)
-        );
+    }
 
-        return base.clone()
-                .add(backward.multiply(bot.backwardOffset))
-                .add(right.multiply(bot.sideOffset));
+    private Location getDecoyLocation(
+            Location base,
+            FakeBot bot,
+            ActiveDecoys pair
+    ) {
+        double rightX = -pair.backwardZ;
+        double rightZ = pair.backwardX;
+        double offsetX = pair.backwardX * bot.backwardOffset
+                + rightX * bot.sideOffset;
+        double offsetZ = pair.backwardZ * bot.backwardOffset
+                + rightZ * bot.sideOffset;
+
+        return base.clone().add(offsetX, 0.0, offsetZ);
     }
 
     private void updateDecoyPositions(UUID ownerId, ActiveDecoys pair) {
@@ -344,8 +370,23 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         Location base = viewer.getLocation();
+        double playerDeltaX = base.getX() - pair.lastPlayerX;
+        double playerDeltaZ = base.getZ() - pair.lastPlayerZ;
+        double playerDistanceSquared =
+                playerDeltaX * playerDeltaX + playerDeltaZ * playerDeltaZ;
+
+        if (playerDistanceSquared > 0.0004 && playerDistanceSquared < 16.0) {
+            double inverseLength = 1.0 / Math.sqrt(playerDistanceSquared);
+            pair.backwardX = -playerDeltaX * inverseLength;
+            pair.backwardZ = -playerDeltaZ * inverseLength;
+        }
+
+        pair.lastPlayerX = base.getX();
+        pair.lastPlayerY = base.getY();
+        pair.lastPlayerZ = base.getZ();
+
         for (FakeBot bot : pair.bots) {
-            Location next = getDecoyLocation(base, bot);
+            Location next = getDecoyLocation(base, bot, pair);
             double desiredDeltaX = next.getX() - bot.x;
             double desiredDeltaY = next.getY() - bot.y;
             double desiredDeltaZ = next.getZ() - bot.z;
@@ -400,6 +441,33 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         pair.movementTicks++;
+        boolean shouldBeHidden =
+                ((pair.movementTicks / VISIBILITY_PHASE_TICKS) & 1) == 1;
+        if (shouldBeHidden != pair.hidden) {
+            pair.hidden = shouldBeHidden;
+            for (FakeBot bot : pair.bots) {
+                sendVisibilityMetadata(viewer, bot, shouldBeHidden);
+            }
+        }
+    }
+
+    private List<EntityData<?>> visibilityMetadata(boolean hidden) {
+        byte flags = hidden ? INVISIBLE_FLAG : 0x00;
+        // Player skin-part flags are BYTE metadata index 17 in 1.21.4.
+        // Index 16 is the VarInt score field and must not be written as BYTE.
+        return List.of(
+                new EntityData<>(0, EntityDataTypes.BYTE, flags),
+                new EntityData<>(17, EntityDataTypes.BYTE, BASE_SKIN_ONLY)
+        );
+    }
+
+    private void sendVisibilityMetadata(Player viewer, FakeBot bot, boolean hidden) {
+        PacketEvents.getAPI().getPlayerManager().sendPacket(
+                viewer,
+                new WrapperPlayServerEntityMetadata(
+                        bot.entityId(), visibilityMetadata(hidden)
+                )
+        );
     }
 
     private void handleDecoyHit(UUID attackerId, BotReference reference) {
@@ -539,10 +607,28 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private final AtomicBoolean hitDetected = new AtomicBoolean(false);
         private volatile BukkitTask removalTask;
         private volatile BukkitTask movementTask;
+        private double backwardX;
+        private double backwardZ;
+        private double lastPlayerX;
+        private double lastPlayerY;
+        private double lastPlayerZ;
         private int movementTicks;
+        private boolean hidden;
 
-        private ActiveDecoys(List<FakeBot> bots) {
+        private ActiveDecoys(
+                List<FakeBot> bots,
+                double backwardX,
+                double backwardZ,
+                double playerX,
+                double playerY,
+                double playerZ
+        ) {
             this.bots = bots;
+            this.backwardX = backwardX;
+            this.backwardZ = backwardZ;
+            this.lastPlayerX = playerX;
+            this.lastPlayerY = playerY;
+            this.lastPlayerZ = playerZ;
         }
     }
 }
