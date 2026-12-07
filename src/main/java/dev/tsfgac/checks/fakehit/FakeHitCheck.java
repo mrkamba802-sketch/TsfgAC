@@ -27,6 +27,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -199,7 +200,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         ActiveDecoys pair = new ActiveDecoys(
                 List.of(behindBot, leftBot, rightBot),
                 initialBackward.getX(),
-                initialBackward.getZ()
+                initialBackward.getZ(),
+                player.getLocation().getYaw()
         );
         if (activeDecoys.putIfAbsent(ownerId, pair) != null) {
             return;
@@ -366,9 +368,13 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     }
 
     private Vector initialBackwardDirection(Player player) {
-        // Bukkit's yaw convention matches the backward vector used here:
-        // sin(yaw), -cos(yaw) is opposite the horizontal look direction.
-        double yawRadians = Math.toRadians(player.getLocation().getYaw());
+        return backwardDirection(player.getLocation().getYaw());
+    }
+
+    private Vector backwardDirection(float yaw) {
+        // Bukkit's yaw convention: sin(yaw), -cos(yaw) is opposite
+        // the horizontal camera direction.
+        double yawRadians = Math.toRadians(yaw);
         return new Vector(
                 Math.sin(yawRadians), 0.0, -Math.cos(yawRadians)
         );
@@ -409,7 +415,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         Location base = viewer.getLocation();
-        Vector desiredBackward = initialBackwardDirection(viewer);
+        // PlayerMoveEvent captures the actual rotation from incoming movement
+        // packets. This avoids relying only on a periodically sampled Bukkit
+        // location, which can lag behind rotation-only client packets.
+        Vector desiredBackward = backwardDirection(pair.latestYaw);
         double headingDot = pair.backwardX * desiredBackward.getX()
                 + pair.backwardZ * desiredBackward.getZ();
 
@@ -608,6 +617,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerMove(PlayerMoveEvent event) {
+        ActiveDecoys pair = activeDecoys.get(event.getPlayer().getUniqueId());
+        Location destination = event.getTo();
+        if (pair != null && destination != null) {
+            pair.latestYaw = destination.getYaw();
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         UUID playerId = event.getPlayer().getUniqueId();
@@ -691,14 +709,17 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private volatile BukkitTask movementTask;
         private double backwardX;
         private double backwardZ;
+        private volatile float latestYaw;
         private ActiveDecoys(
                 List<FakeBot> bots,
                 double backwardX,
-                double backwardZ
+                double backwardZ,
+                float initialYaw
         ) {
             this.bots = bots;
             this.backwardX = backwardX;
             this.backwardZ = backwardZ;
+            this.latestYaw = initialYaw;
         }
     }
 }
