@@ -148,13 +148,6 @@ public final class AimACheck implements PacketCheck, Listener {
             return;
         }
 
-        WrapperPlayClientInteractEntity packet =
-                new WrapperPlayClientInteractEntity(event);
-        if (packet.getAction()
-                != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
-            return;
-        }
-
         long now = System.nanoTime();
         synchronized (state) {
             SnapRotation candidate = state.pendingSnap;
@@ -253,6 +246,7 @@ public final class AimACheck implements PacketCheck, Listener {
                         state.gcdBadWindows = 0;
                         state.lastGcdAlertNanos = now;
                         state.cancelNextAttack = true;
+                        state.cancelNextAttackUntilNanos = now + 2_000_000_000L;
                         gcdFlag = true;
                     }
                 }
@@ -323,8 +317,10 @@ public final class AimACheck implements PacketCheck, Listener {
         boolean cancelGcd;
         PendingSnapAttack pendingSnap = null;
         synchronized (state) {
-            cancelGcd = state.cancelNextAttack;
+            cancelGcd = state.cancelNextAttack
+                    && now <= state.cancelNextAttackUntilNanos;
             state.cancelNextAttack = false;
+            state.cancelNextAttackUntilNanos = 0L;
 
             PendingSnapAttack candidate = state.pendingSnapAttack;
             state.pendingSnapAttack = null;
@@ -582,5 +578,6 @@ public final class AimACheck implements PacketCheck, Listener {
         private SnapRotation pendingSnap;
         private PendingSnapAttack pendingSnapAttack;
         private boolean cancelNextAttack;
+        private long cancelNextAttackUntilNanos;
     }
 }
