@@ -7,6 +7,7 @@ import java.util.List;
 /** Supervised k-nearest-neighbours model for attack-synchronised PvP aim features. */
 final class AimAiMath {
     static final int FEATURE_COUNT = 16;
+    private static final int CLASSIFICATION_FEATURE_COUNT = 12;
 
     private AimAiMath() {
     }
@@ -203,16 +204,20 @@ final class AimAiMath {
             if (sample == null || sample.length != FEATURE_COUNT) {
                 continue;
             }
-            double[] copy = sample.clone();
             boolean valid = true;
-            for (double value : copy) {
+            for (double value : sample) {
                 if (!Double.isFinite(value)) {
                     valid = false;
                     break;
                 }
             }
             if (valid) {
-                destination.add(new RawSample(copy, cheat));
+                // Keep the full persisted vector compatible, but classify only
+                // the attacker's rotation/aim behaviour. Target-motion fields
+                // change when an opponent stops to eat/drink or is knocked back.
+                double[] aimFeatures = new double[CLASSIFICATION_FEATURE_COUNT];
+                System.arraycopy(sample, 0, aimFeatures, 0, CLASSIFICATION_FEATURE_COUNT);
+                destination.add(new RawSample(aimFeatures, cheat));
             }
         }
     }
@@ -244,23 +249,23 @@ final class AimAiMath {
             return null;
         }
 
-        double[] means = new double[FEATURE_COUNT];
-        double[] scales = new double[FEATURE_COUNT];
+        double[] means = new double[CLASSIFICATION_FEATURE_COUNT];
+        double[] scales = new double[CLASSIFICATION_FEATURE_COUNT];
         for (RawSample sample : rawSamples) {
-            for (int i = 0; i < FEATURE_COUNT; i++) {
+            for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
                 means[i] += sample.features()[i];
             }
         }
-        for (int i = 0; i < FEATURE_COUNT; i++) {
+        for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
             means[i] /= rawSamples.size();
         }
         for (RawSample sample : rawSamples) {
-            for (int i = 0; i < FEATURE_COUNT; i++) {
+            for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
                 double delta = sample.features()[i] - means[i];
                 scales[i] += delta * delta;
             }
         }
-        for (int i = 0; i < FEATURE_COUNT; i++) {
+        for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
             scales[i] = Math.sqrt(scales[i] / rawSamples.size());
             if (!Double.isFinite(scales[i]) || scales[i] < 0.0001) {
                 scales[i] = 1.0;
@@ -269,8 +274,8 @@ final class AimAiMath {
 
         List<TrainingPoint> normalized = new ArrayList<>(rawSamples.size());
         for (RawSample sample : rawSamples) {
-            double[] values = new double[FEATURE_COUNT];
-            for (int i = 0; i < FEATURE_COUNT; i++) {
+            double[] values = new double[CLASSIFICATION_FEATURE_COUNT];
+            for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
                 values[i] = (sample.features()[i] - means[i]) / scales[i];
             }
             normalized.add(new TrainingPoint(values, sample.cheat()));
@@ -300,8 +305,8 @@ final class AimAiMath {
             if (features == null || features.length != FEATURE_COUNT) {
                 return 0;
             }
-            double[] normalized = new double[FEATURE_COUNT];
-            for (int i = 0; i < FEATURE_COUNT; i++) {
+            double[] normalized = new double[CLASSIFICATION_FEATURE_COUNT];
+            for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
                 if (!Double.isFinite(features[i])) {
                     return 0;
                 }
@@ -311,7 +316,7 @@ final class AimAiMath {
             List<Neighbor> nearest = new ArrayList<>(samples.size());
             for (TrainingPoint sample : samples) {
                 double distanceSquared = 0.0;
-                for (int i = 0; i < FEATURE_COUNT; i++) {
+                for (int i = 0; i < CLASSIFICATION_FEATURE_COUNT; i++) {
                     double delta = normalized[i] - sample.normalizedFeatures()[i];
                     distanceSquared += delta * delta;
                 }
