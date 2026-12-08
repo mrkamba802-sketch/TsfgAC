@@ -30,7 +30,7 @@ public final class PacketEventsHook {
 
         registration = PacketEvents.getAPI()
                 .getEventManager()
-                .registerListener(checkManager, PacketListenerPriority.NORMAL);
+                .registerListener(checkManager, PacketListenerPriority.HIGHEST);
 
         plugin.getLogger().info("PacketEvents listener registered.");
     }

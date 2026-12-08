@@ -59,7 +59,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
 
     // Bukkit-owned state; accessed only on the server thread.
     private final Map<UUID, HeldSlotState> heldSlots = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> authorizedPearlLaunches = new ConcurrentHashMap<>();
+    private final Map<UUID, PearlAuthorization> authorizedPearlLaunches = new ConcurrentHashMap<>();
 
     // Packet thread-safe state. The hotbar mask is refreshed from Bukkit on the
     // main thread and is only read in PacketEvents callbacks.
@@ -389,10 +389,14 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         Player player = event.getPlayer();
         UUID playerId = player.getUniqueId();
         long now = System.nanoTime();
-        if (hand == EquipmentSlot.OFF_HAND && allowOffhand) {
-            authorizePearlLaunch(playerId, now);
-            return;
-        }
+
+        // Never trust the client-side item snapshot on its own. Confirm that
+        // the authoritative server inventory has a pearl in the actual hand.
+        ItemStack serverHandItem = hand == EquipmentSlot.HAND
+                ? player.getInventory().getItemInMainHand()
+                : player.getInventory().getItemInOffHand();
+        boolean serverHandHasPearl = isPearl(serverHandItem);
+        boolean eventHandHasPearl = isPearl(event.getItem());
 
         int selectedSlot = player.getInventory().getHeldItemSlot();
         HeldSlotState slotState = heldSlots.get(playerId);
@@ -402,17 +406,34 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         }
 
         PacketActivity activity = packetActivity.get(playerId);
-        boolean recentPacketSwap = hasRecentPearlPacketAction(activity, now);
+        boolean recentPacketSwap = hand == EquipmentSlot.HAND
+                && hasRecentPearlPacketAction(activity, now);
         long heldForNanos = now - slotState.selectedAtNanos();
-        boolean slotTooNew = !ClickPearlMath.isSelectionStable(heldForNanos, minimumHeldTimeNanos);
+        boolean slotStable = ClickPearlMath.isSelectionStable(
+                heldForNanos, minimumHeldTimeNanos
+        );
 
-        if (recentPacketSwap || slotTooNew) {
+        boolean allowed = ClickPearlMath.isAllowedHandUse(
+                eventHandHasPearl,
+                serverHandHasPearl,
+                hand == EquipmentSlot.OFF_HAND,
+                allowOffhand,
+                recentPacketSwap,
+                slotStable
+        );
+
+        if (!allowed) {
             event.setUseInteractedBlock(Event.Result.DENY);
             event.setUseItemInHand(Event.Result.DENY);
             event.setCancelled(true);
 
-            String reason = recentPacketSwap ? "packet-inventory-swap" : "quick-slot-change";
-            String details = "&7hand=" + hand.name()
+            String reason = !serverHandHasPearl ? "pearl-not-in-server-hand"
+                    : !eventHandHasPearl ? "event-hand-item-mismatch"
+                    : recentPacketSwap ? "packet-inventory-swap"
+                    : "quick-slot-change";
+            String details = "&7hand=&e" + hand.name()
+                    + " &7serverHandPearl=&c" + serverHandHasPearl
+                    + " &7eventHandPearl=&c" + eventHandHasPearl
                     + " &7slot=&f" + selectedSlot
                     + " &7heldMs=&e" + String.format(java.util.Locale.ROOT, "%.1f", heldForNanos / 1_000_000.0)
                     + " &7reason=&c" + reason;
@@ -423,6 +444,8 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
                         + " check=" + checkName
                         + " vl=" + violations
                         + " hand=" + hand
+                        + " serverHandPearl=" + serverHandHasPearl
+                        + " eventHandPearl=" + eventHandHasPearl
                         + " slot=" + selectedSlot
                         + " heldNanos=" + heldForNanos
                         + " packetSwap=" + recentPacketSwap);
@@ -430,7 +453,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return;
         }
 
-        authorizePearlLaunch(playerId, now);
+        authorizePearlLaunch(playerId, now, hand, selectedSlot);
     }
 
     private boolean hasRecentPearlPacketAction(PacketActivity activity, long now) {
@@ -468,23 +491,39 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         }
 
         UUID playerId = player.getUniqueId();
-        Long authorizationUntil = authorizedPearlLaunches.remove(playerId);
+        PearlAuthorization authorization = authorizedPearlLaunches.remove(playerId);
         long now = System.nanoTime();
-        if (authorizationUntil != null && now <= authorizationUntil) {
+        if (authorization != null
+                && now <= authorization.expiresAtNanos()
+                && (authorization.hand() == EquipmentSlot.OFF_HAND && allowOffhand
+                || authorization.hand() == EquipmentSlot.HAND
+                && player.getInventory().getHeldItemSlot() == authorization.hotbarSlot())) {
             return;
         }
 
         event.setCancelled(true);
+        String reason = authorization == null
+                ? "projectile-without-hand-use"
+                : "projectile-with-invalid-hand-authorization";
         queueViolation(
                 playerId,
-                "&7reason=&cprojectile-without-hand-use &7projectile=&fEnderPearl",
+                "&7reason=&c" + reason + " &7projectile=&fEnderPearl",
                 "projectile-cancelled",
-                "projectile-without-hand-use"
+                reason
         );
     }
 
-    private void authorizePearlLaunch(UUID playerId, long now) {
-        authorizedPearlLaunches.put(playerId, now + LAUNCH_AUTHORIZATION_NANOS);
+    private void authorizePearlLaunch(
+            UUID playerId,
+            long now,
+            EquipmentSlot hand,
+            int hotbarSlot
+    ) {
+        authorizedPearlLaunches.put(playerId, new PearlAuthorization(
+                now + LAUNCH_AUTHORIZATION_NANOS,
+                hand,
+                hand == EquipmentSlot.HAND ? hotbarSlot : -1
+        ));
     }
 
     private void queueViolation(UUID playerId, String details, String action, String reason) {
@@ -530,6 +569,13 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     }
 
     private record HeldSlotState(int slot, long selectedAtNanos) {
+    }
+
+    private record PearlAuthorization(
+            long expiresAtNanos,
+            EquipmentSlot hand,
+            int hotbarSlot
+    ) {
     }
 
     private record PacketActivity(

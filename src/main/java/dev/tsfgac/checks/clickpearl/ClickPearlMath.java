@@ -13,6 +13,28 @@ public final class ClickPearlMath {
     }
 
     /**
+     * A pearl use is valid only when both the event item and the authoritative
+     * server-side item stack agree that the requested hand holds an ender pearl.
+     * Main-hand use additionally requires a stable slot and no recent pearl swap.
+     */
+    public static boolean isAllowedHandUse(
+            boolean eventHandHasPearl,
+            boolean serverHandHasPearl,
+            boolean offhand,
+            boolean allowOffhand,
+            boolean recentPearlInventoryAction,
+            boolean selectedSlotStable
+    ) {
+        if (!eventHandHasPearl || !serverHandHasPearl) {
+            return false;
+        }
+        if (offhand) {
+            return allowOffhand;
+        }
+        return !recentPearlInventoryAction && selectedSlotStable;
+    }
+
+    /**
      * Checks whether a packet action happened inside a monotonic time window.
      * A zero timestamp means no such action has been observed.
      */

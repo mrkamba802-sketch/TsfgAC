@@ -59,6 +59,45 @@ class ClickPearlMathTest {
         assertFalse(ClickPearlMath.isRecent(2_000_000_000L, 1_000_000_000L, 500_000_000L));
     }
 
+
+    @Test
+    void useIsDeniedWhenPearlOnlyExistsInInventoryAndNotInActualHand() {
+        assertFalse(ClickPearlMath.isAllowedHandUse(
+                true, false, false, true, false, true
+        ));
+    }
+
+    @Test
+    void useIsDeniedWhenServerHandAndEventItemDisagree() {
+        assertFalse(ClickPearlMath.isAllowedHandUse(
+                false, true, false, true, false, true
+        ));
+    }
+
+    @Test
+    void mainHandPearlIsAllowedWhenSelectedSlotIsStable() {
+        assertTrue(ClickPearlMath.isAllowedHandUse(
+                true, true, false, true, false, true
+        ));
+    }
+
+    @Test
+    void mainHandPearlIsDeniedAfterInventorySwap() {
+        assertFalse(ClickPearlMath.isAllowedHandUse(
+                true, true, false, true, true, true
+        ));
+    }
+
+    @Test
+    void offhandPearlIsAllowedOnlyWhenOffhandUseIsEnabled() {
+        assertTrue(ClickPearlMath.isAllowedHandUse(
+                true, true, true, true, false, false
+        ));
+        assertFalse(ClickPearlMath.isAllowedHandUse(
+                true, true, true, false, false, false
+        ));
+    }
+
     @Test
     void negativeElapsedTimeIsNeverTreatedAsStable() {
         assertFalse(ClickPearlMath.isSelectionStable(-1L, 75_000_000L));
