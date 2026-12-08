@@ -237,7 +237,7 @@ public final class AimACheck implements PacketCheck, Listener {
                     gcdRatio = fit.ratio();
                     gcdStep = fit.step();
 
-                    if (fit.valueCount() >= gcdMinimumSamples * 2
+                    if (fit.valueCount() >= gcdMinimumSamples
                             && fit.ratio() < gcdMinimumFitRatio) {
                         state.gcdBadWindows++;
                         state.gcdCleanWindows = 0;
@@ -255,15 +255,38 @@ public final class AimACheck implements PacketCheck, Listener {
                 }
             }
 
-            if (snapEnabled && magnitude >= snapMinimumAngle) {
-                state.pendingSnap = new SnapRotation(
-                        state.lastYaw,
-                        state.lastPitch,
-                        yaw,
-                        pitch,
-                        magnitude,
-                        now
-                );
+            if (snapEnabled) {
+                SnapRotation pending = state.pendingSnap;
+                if (pending != null
+                        && now >= pending.timestampNanos()
+                        && now - pending.timestampNanos() <= snapAttackWindowNanos) {
+                    // Preserve the original snap start but advance its endpoint
+                    // through small correction packets before the attack.
+                    double totalYaw = AimAMath.wrapDegrees(yaw - pending.fromYaw());
+                    double totalPitch = pitch - pending.fromPitch();
+                    double totalMagnitude = Math.hypot(totalYaw, totalPitch);
+                    if (totalMagnitude >= snapMinimumAngle) {
+                        state.pendingSnap = new SnapRotation(
+                                pending.fromYaw(),
+                                pending.fromPitch(),
+                                yaw,
+                                pitch,
+                                totalMagnitude,
+                                pending.timestampNanos()
+                        );
+                    } else {
+                        state.pendingSnap = null;
+                    }
+                } else if (magnitude >= snapMinimumAngle) {
+                    state.pendingSnap = new SnapRotation(
+                            state.lastYaw,
+                            state.lastPitch,
+                            yaw,
+                            pitch,
+                            magnitude,
+                            now
+                    );
+                }
             }
 
             state.lastYaw = yaw;
@@ -343,6 +366,9 @@ public final class AimACheck implements PacketCheck, Listener {
             }
 
             state.snapEvents.addLast(new SnapEvent(attackNanos, targetEntityId));
+            while (state.snapEvents.size() > 32) {
+                state.snapEvents.removeFirst();
+            }
             eventCount = state.snapEvents.size();
 
             Set<Integer> targets = new HashSet<>();
