@@ -285,39 +285,23 @@ public final class NoSlowCheck implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInteract(PlayerInteractEvent event) {
-        if (event.getAction() != Action.RIGHT_CLICK_AIR
-                && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+        if (!blockEatingWhileSuspicious) {
             return;
         }
-
-        Material itemType = event.getItem() == null
-                ? Material.AIR : event.getItem().getType();
-        if (!isConsumable(itemType)) {
+        PlayerState state = players.get(event.getPlayer().getUniqueId());
+        if (state == null || !isConsumable(event.getItem() == null
+                ? Material.AIR : event.getItem().getType())) {
             return;
         }
-
-        Player player = event.getPlayer();
-        PlayerState state = players.computeIfAbsent(
-                player.getUniqueId(), ignored -> new PlayerState(player)
-        );
-
-        boolean movementLock = blockEatingWhileSuspicious
-                && state.suspicious && state.suspicionHoldTicks > 0;
-        boolean fastUseLock = blockEatingWhileSuspicious
-                && currentTick < state.useBlockedUntilTick;
-        if (movementLock || fastUseLock) {
+        boolean movementLock = state.suspicious && state.suspicionHoldTicks > 0;
+        boolean fastUseLock = currentTick < state.useBlockedUntilTick;
+        if (!movementLock && !fastUseLock) {
+            return;
+        }
+        if (event.getAction() == Action.RIGHT_CLICK_AIR
+                || event.getAction() == Action.RIGHT_CLICK_BLOCK) {
             event.setUseItemInHand(Event.Result.DENY);
-            player.clearActiveItem();
-            return;
-        }
-
-        // Capture the use start from the interaction itself. The tick sampler
-        // can run after a very fast consume has already completed, so relying
-        // only on hasActiveItem() would miss that entire use session.
-        if (itemType.isEdible() && event.useItemInHand() != Event.Result.DENY) {
-            state.activeUseStartTick = NoSlowUseTiming.startIfAbsent(
-                    state.activeUseStartTick, currentTick
-            );
+            event.getPlayer().clearActiveItem();
         }
     }
 
@@ -340,11 +324,9 @@ public final class NoSlowCheck implements Listener {
         // Do not infer a violation when the start sample was missed.
         // The server-side active-use transition is captured by the tick sampler.
         long startedAt = state.activeUseStartTick;
-        long elapsedTicks = NoSlowUseTiming.elapsedTicks(startedAt, currentTick);
-        if (event.getItem().getType().isEdible()
-                && NoSlowUseTiming.completedTooQuickly(
-                        startedAt, currentTick, minimumFoodUseTicks
-                )) {
+        if (event.getItem().getType().isEdible() && startedAt >= 0L) {
+            long elapsedTicks = currentTick - startedAt;
+            if (elapsedTicks < minimumFoodUseTicks) {
                 event.setCancelled(true);
                 registerViolation(player, state,
                         "&7reason=&cfast-eat &7duration=&e" + elapsedTicks + "t"
@@ -450,9 +432,7 @@ public final class NoSlowCheck implements Listener {
                 state.coastVelocityX = state.lastMovementX;
                 state.coastVelocityZ = state.lastMovementZ;
                 state.wasUsingItem = true;
-                state.activeUseStartTick = NoSlowUseTiming.startIfAbsent(
-                        state.activeUseStartTick, currentTick
-                );
+                state.activeUseStartTick = currentTick;
                 state.suspiciousTicks = 0;
                 state.legitimateTicks = 0;
                 state.suspicious = false;
