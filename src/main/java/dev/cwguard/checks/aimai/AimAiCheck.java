@@ -503,8 +503,16 @@ public final class AimAiCheck implements PacketCheck, Listener {
                     state.lastLevel = 0;
                 }
                 score = state.lastScore;
-                averageScore = state.scores.isEmpty() ? state.lastScore : state.lastAverageScore;
                 evidenceCount = state.scores.size();
+                if (evidenceCount == 0) {
+                    averageScore = state.lastScore;
+                } else {
+                    int scoreSum = 0;
+                    for (ScoredHit hit : state.scores) {
+                        scoreSum += hit.score();
+                    }
+                    averageScore = scoreSum / evidenceCount;
+                }
                 level = state.lastLevel;
                 lastDetectedAtMillis = state.lastDetectedAtMillis;
                 lastEvaluatedAtMillis = state.lastEvaluatedAtMillis;

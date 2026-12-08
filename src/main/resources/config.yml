@@ -457,7 +457,8 @@ aim-ai:
     cooldown-ms: 5000
     # Available placeholders: {check}, {player}, {percent}
     # {percent} is the Aim AI suspicion score from 0 to 100.
-    # Percent color is selected automatically using detection.high-score.
+    # Scores <= 40 use low (green); scores >= detection.high-score use high (red).
+    # Values between those thresholds use medium (yellow).
     format: "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%"
     colors:
       low: "&a"

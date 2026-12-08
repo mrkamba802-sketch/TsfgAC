@@ -1025,6 +1025,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("");
         sender.sendMessage("§7Админ-команды требуют право §fcwguard.admin§7.");
         sender.sendMessage("§7Для §f/cwguard alerts §7нужно право §fcwguard.alerts.ai§7.");
+        sender.sendMessage("§7Для голограмм над игроками нужно право §fcwguard.holo§7.");
         sender.sendMessage("§8§m----------------------------------------");
     }
 
