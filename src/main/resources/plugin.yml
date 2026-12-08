@@ -9,8 +9,8 @@ depend:
 
 commands:
   cwguard:
-    description: Manage, reload, and inspect CWguard checks
-    usage: /cwguard reload | /cwguard start <cheat|legit> <player> | /cwguard stop <player> | /cwguard alerts
+    description: CWguard help, Aim AI training, status, alerts, and administration
+    usage: /cwguard [help|reload|start|stop|ai info|alerts|spawn]
 
 permissions:
   cwguard.alerts:

@@ -363,6 +363,25 @@ public final class AimAiCheck implements PacketCheck, Listener {
         return true;
     }
 
+    public TrainingStats getTrainingStats() {
+        List<TrainingProgress> sessions = new ArrayList<>();
+        for (TrainingSession session : trainingSessions.values()) {
+            sessions.add(new TrainingProgress(
+                    session.playerName, session.label, session.hits, session.requiredHits));
+        }
+        sessions.sort((left, right) ->
+                left.playerName().compareToIgnoreCase(right.playerName()));
+        return new TrainingStats(
+                cheatSamples.size(),
+                legitSamples.size(),
+                cheatTrainingHits,
+                legitTrainingHits,
+                maximumSamplesPerClass,
+                model != null,
+                sessions
+        );
+    }
+
     public boolean toggleAlerts(Player player) {
         if (!active) {
             return false;
@@ -580,6 +599,28 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     private static long millisToNanos(int milliseconds) {
         return milliseconds * 1_000_000L;
+    }
+
+    public record TrainingStats(
+            int savedCheatSamples,
+            int savedLegitSamples,
+            int requiredCheatSamples,
+            int requiredLegitSamples,
+            int maximumSamplesPerClass,
+            boolean modelReady,
+            List<TrainingProgress> activeSessions
+    ) {
+        public TrainingStats {
+            activeSessions = List.copyOf(activeSessions);
+        }
+    }
+
+    public record TrainingProgress(
+            String playerName,
+            TrainingLabel label,
+            int hits,
+            int requiredHits
+    ) {
     }
 
     public enum TrainingLabel {

@@ -22,14 +22,17 @@ import org.bukkit.ChatColor;
 import org.bukkit.event.HandlerList;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public final class CWguardPlugin extends JavaPlugin implements org.bukkit.command.CommandExecutor {
+public final class CWguardPlugin extends JavaPlugin implements org.bukkit.command.CommandExecutor, TabCompleter {
 
     private static final Pattern BOT_DURATION_PATTERN = Pattern.compile("^(\\d+)([smh])$", Pattern.CASE_INSENSITIVE);
     private static final long MAX_MANUAL_BOT_DURATION_SECONDS = 7L * 24L * 60L * 60L;
@@ -60,6 +63,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (getCommand("cwguard") != null) {
             getCommand("cwguard").setExecutor(this);
+            getCommand("cwguard").setTabCompleter(this);
         }
 
         ConfigurationSection alertConfig = getConfig().getConfigurationSection("alerts");
@@ -730,6 +734,29 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (!command.getName().equalsIgnoreCase("cwguard")) {
             return false;
         }
+
+        if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
+            sendHelp(sender);
+            return true;
+        }
+
+        if (args[0].equalsIgnoreCase("ai")) {
+            if (args.length == 1 || args[1].equalsIgnoreCase("help")) {
+                sendAiHelp(sender);
+                return true;
+            }
+            if (args.length == 2 && args[1].equalsIgnoreCase("info")) {
+                if (!sender.hasPermission("cwguard.admin")) {
+                    sender.sendMessage("§cНужно право cwguard.admin.");
+                    return true;
+                }
+                sendAimAiInfo(sender);
+                return true;
+            }
+            sendAiHelp(sender);
+            return true;
+        }
+
         if (args.length == 1 && args[0].equalsIgnoreCase("alerts")) {
             if (!(sender instanceof org.bukkit.entity.Player player)) {
                 sender.sendMessage("§cЭта настройка доступна только игроку.");
@@ -751,13 +778,12 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
 
         if (!sender.hasPermission("cwguard.admin")) {
-            sender.sendMessage("§cУ тебя нет прав на эту команду.");
+            sender.sendMessage("§cНужно право cwguard.admin. Доступные команды смотри: /cwguard help");
             return true;
         }
+
         if (args.length == 1 && args[0].equalsIgnoreCase("reload")) {
             sender.sendMessage("§eПерезагружаю конфигурацию и проверки CWguard...");
-            // Disable/enable the plugin through Bukkit so every check, packet
-            // listener and scheduled task is recreated from the refreshed config.
             getServer().getPluginManager().disablePlugin(this);
             reloadConfig();
             getServer().getPluginManager().enablePlugin(this);
@@ -866,12 +892,179 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             return true;
         }
 
-        sender.sendMessage("§eИспользование: /cwguard start <cheat|legit> <игрок>");
-        sender.sendMessage("§eИли: /cwguard stop <игрок> | /cwguard alerts | /cwguard reload");
-        sender.sendMessage("§eИспользование: /cwguard reload");
-        sender.sendMessage("§eИли: /cwguard spawn bot <1s|5m|1h>");
-        sender.sendMessage("§eИли: /cwguard spawn bot <игрок> [1s|5m|1h]");
+        sendHelp(sender);
         return true;
+    }
+
+    private void sendHelp(CommandSender sender) {
+        sender.sendMessage("");
+        sender.sendMessage("§8§m----------------------------------------");
+        sender.sendMessage("§b§lCWguard §8» §fСправка по командам");
+        sender.sendMessage("§8§m----------------------------------------");
+        sender.sendMessage("§7Основное:");
+        sender.sendMessage("§f/cwguard §8— открыть эту справку");
+        sender.sendMessage("§f/cwguard help §8— показать список команд");
+        sender.sendMessage("§f/cwguard reload §8— перечитать конфигурацию и проверки");
+        sender.sendMessage("§f/cwguard alerts §8— включить/выключить личные AI-алерты");
+        sender.sendMessage("");
+        sender.sendMessage("§7Обучение Aim AI:");
+        sender.sendMessage("§f/cwguard start cheat <игрок> §8— обучить метке CHEAT");
+        sender.sendMessage("§f/cwguard start legit <игрок> §8— обучить метке LEGIT");
+        sender.sendMessage("§f/cwguard stop <игрок> §8— остановить обучение игрока");
+        sender.sendMessage("§f/cwguard ai info §8— статистика образцов и состояние модели");
+        sender.sendMessage("");
+        sender.sendMessage("§7FakeHit:");
+        sender.sendMessage("§f/cwguard spawn bot <1s|5m|1h> §8— создать бота для себя");
+        sender.sendMessage("§f/cwguard spawn bot <игрок> [время] §8— создать бота игроку");
+        sender.sendMessage("");
+        sender.sendMessage("§7Админ-команды требуют право §fcwguard.admin§7.");
+        sender.sendMessage("§7Для §f/cwguard alerts §7нужно право §fcwguard.alerts§7.");
+        sender.sendMessage("§8§m----------------------------------------");
+    }
+
+    private void sendAiHelp(CommandSender sender) {
+        sender.sendMessage("");
+        sender.sendMessage("§8§m------------- §bAim AI §8§m-------------");
+        sender.sendMessage("§f/cwguard ai info §8— количество сохранённых образцов, прогресс и модель");
+        sender.sendMessage("§f/cwguard start cheat <игрок> §8— сбор примеров с меткой CHEAT");
+        sender.sendMessage("§f/cwguard start legit <игрок> §8— сбор примеров с меткой LEGIT");
+        sender.sendMessage("§f/cwguard stop <игрок> §8— отменить текущую сессию");
+        sender.sendMessage("§7Считаются успешные прямые удары игрока по сущностям.");
+        sender.sendMessage("§7Команды обучения и info требуют право §fcwguard.admin§7.");
+        sender.sendMessage("§8§m--------------------------------------");
+    }
+
+    private void sendAimAiInfo(CommandSender sender) {
+        sender.sendMessage("");
+        sender.sendMessage("§8§m------------- §bCWguard §8» §fAim AI §8§m-------------");
+        if (aimAiCheck == null) {
+            sender.sendMessage("§cСтатус: Aim AI отключён.");
+            sender.sendMessage("§7Проверь параметр §faim-ai.enabled §7в config.yml.");
+            sender.sendMessage("§8§m-----------------------------------------------");
+            return;
+        }
+
+        AimAiCheck.TrainingStats stats = aimAiCheck.getTrainingStats();
+        int activeCheat = 0;
+        int activeLegit = 0;
+        for (AimAiCheck.TrainingProgress session : stats.activeSessions()) {
+            if (session.label() == AimAiCheck.TrainingLabel.CHEAT) {
+                activeCheat += session.hits();
+            } else {
+                activeLegit += session.hits();
+            }
+        }
+
+        int cheatTotal = stats.savedCheatSamples() + activeCheat;
+        int legitTotal = stats.savedLegitSamples() + activeLegit;
+        int savedTotal = stats.savedCheatSamples() + stats.savedLegitSamples();
+        int activeTotal = activeCheat + activeLegit;
+
+        sender.sendMessage("§7Статус: §aВключена");
+        sender.sendMessage("§7Общий объём собранных образцов: §b" + (savedTotal + activeTotal));
+        sender.sendMessage("§7Записано на диск: §f" + savedTotal
+                + " §8| §7В активных сессиях: §f" + activeTotal);
+        sendTrainingProgress(sender, "CHEAT", cheatTotal, stats.requiredCheatSamples());
+        sendTrainingProgress(sender, "LEGIT", legitTotal, stats.requiredLegitSamples());
+        sender.sendMessage("§7Лимит хранения: §f" + stats.maximumSamplesPerClass()
+                + " §7образцов на каждую метку.");
+        sender.sendMessage("§7Модель: " + (stats.modelReady()
+                ? "§aГОТОВА §8(классификация включена)"
+                : "§eЕЩЁ НЕ ГОТОВА §8(нужны обе выборки)"));
+
+        if (stats.activeSessions().isEmpty()) {
+            sender.sendMessage("§7Активные сессии: §8нет");
+        } else {
+            sender.sendMessage("§7Активные сессии обучения:");
+            int shown = 0;
+            for (AimAiCheck.TrainingProgress session : stats.activeSessions()) {
+                if (shown >= 8) {
+                    sender.sendMessage("§8... и ещё " + (stats.activeSessions().size() - shown));
+                    break;
+                }
+                sender.sendMessage(" §8• §f" + session.playerName()
+                        + " §7— §f" + session.label().name()
+                        + " §8| §b" + session.hits() + "/" + session.requiredHits());
+                shown++;
+            }
+        }
+
+        sender.sendMessage("§7Файл данных: §fplugins/CWguard/aim-ai/training-data.yml");
+        sender.sendMessage("§8§m-----------------------------------------------");
+    }
+
+    private void sendTrainingProgress(CommandSender sender, String label, int current, int required) {
+        int percent = required <= 0 ? 100 : Math.min(100, (int) Math.round(current * 100.0 / required));
+        int filled = Math.min(10, Math.max(0, (int) Math.round(percent / 10.0)));
+        String bar = "§a" + "■".repeat(filled) + "§7" + "□".repeat(10 - filled);
+        sender.sendMessage("§7" + label + ": §f" + current + "/" + required
+                + " §8[" + bar + "§8] §f" + percent + "%");
+    }
+
+    @Override
+    public List<String> onTabComplete(
+            CommandSender sender,
+            Command command,
+            String alias,
+            String[] args
+    ) {
+        if (!command.getName().equalsIgnoreCase("cwguard") || args.length == 0) {
+            return List.of();
+        }
+
+        boolean admin = sender.hasPermission("cwguard.admin");
+        boolean alertRecipient = sender instanceof org.bukkit.entity.Player player
+                && (player.isOp() || player.hasPermission("cwguard.alerts"));
+
+        List<String> candidates = new ArrayList<>();
+        if (args.length == 1) {
+            candidates.add("help");
+            if (alertRecipient) {
+                candidates.add("alerts");
+            }
+            if (admin) {
+                candidates.addAll(List.of("start", "stop", "reload", "ai", "spawn"));
+            }
+        } else if (args.length == 2) {
+            if (admin && args[0].equalsIgnoreCase("start")) {
+                candidates.addAll(List.of("cheat", "legit"));
+            } else if (admin && args[0].equalsIgnoreCase("ai")) {
+                candidates.addAll(List.of("info", "help"));
+            } else if (admin && args[0].equalsIgnoreCase("stop")) {
+                for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+                    candidates.add(player.getName());
+                }
+            } else if (admin && args[0].equalsIgnoreCase("spawn")) {
+                candidates.add("bot");
+            }
+        } else if (args.length == 3) {
+            if (admin && args[0].equalsIgnoreCase("start")
+                    && (args[1].equalsIgnoreCase("cheat") || args[1].equalsIgnoreCase("legit"))) {
+                for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+                    candidates.add(player.getName());
+                }
+            } else if (admin && args[0].equalsIgnoreCase("spawn")
+                    && args[1].equalsIgnoreCase("bot")) {
+                for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+                    candidates.add(player.getName());
+                }
+                if (sender instanceof org.bukkit.entity.Player) {
+                    candidates.addAll(List.of("5s", "10s", "30s", "1m"));
+                }
+            }
+        } else if (args.length == 4 && admin && args[0].equalsIgnoreCase("spawn")
+                && args[1].equalsIgnoreCase("bot")) {
+            candidates.addAll(List.of("5s", "10s", "30s", "1m", "5m"));
+        }
+
+        String prefix = args[args.length - 1].toLowerCase(Locale.ROOT);
+        List<String> matches = new ArrayList<>();
+        for (String candidate : candidates) {
+            if (candidate.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                matches.add(candidate);
+            }
+        }
+        return matches;
     }
 
     private static boolean isLegacyAlertFormat(String format) {
