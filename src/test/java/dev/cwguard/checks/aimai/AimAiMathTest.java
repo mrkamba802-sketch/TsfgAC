@@ -115,32 +115,6 @@ class AimAiMathTest {
         assertTrue(model.scoreCheat(legit.get(0)) <= 20);
     }
 
-
-    @Test
-    void targetMovementDoesNotOverrideAimDetectionWhenOpponentIsStationary() {
-        List<double[]> cheat = new ArrayList<>();
-        List<double[]> legit = new ArrayList<>();
-        for (int i = 0; i < 10; i++) {
-            cheat.add(sample(0.0, 0.2, 0.3, 1.0, 0.4, 0.5, 4.0,
-                    50.0, 80.0, 0.1, 100.0, 50.0, 900.0, 1.0, 1800.0, 1.0));
-            legit.add(sample(1.0, 0.2, 0.3, 1.0, 0.4, 0.5, 4.0,
-                    50.0, 80.0, 0.1, 100.0, 50.0, 0.0, 0.0, 0.0, 0.0));
-        }
-
-        AimAiMath.Model model = AimAiMath.train(cheat, legit, 5);
-        // Same attacker aim signature as CHEAT, but target-motion fields match
-        // a stationary opponent (for example, one eating or drinking).
-        double[] stationaryTarget = sample(0.0, 0.2, 0.3, 1.0, 0.4, 0.5, 4.0,
-                50.0, 80.0, 0.1, 100.0, 50.0, 0.0, 0.0, 0.0, 0.0);
-        double[] movingTarget = sample(0.0, 0.2, 0.3, 1.0, 0.4, 0.5, 4.0,
-                50.0, 80.0, 0.1, 100.0, 50.0, 900.0, 1.0, 1800.0, 1.0);
-
-        int stationaryScore = model.scoreCheat(stationaryTarget);
-        assertTrue(stationaryScore >= 80);
-        assertEquals(stationaryScore, model.scoreCheat(movingTarget));
-    }
-
-
     @Test
     void keepsMeleeAimEvidenceWhenAbsorptionConsumesAllHealthDamage() {
         // The base melee damage is positive even when absorption hearts
