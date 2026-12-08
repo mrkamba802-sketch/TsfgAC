@@ -10,7 +10,7 @@ depend:
 commands:
   cwguard:
     description: CWguard help, Aim AI training, status, alerts, and administration
-    usage: /cwguard [help|reload|start|stop|ai info|alerts|spawn]
+    usage: /cwguard [help|reload|start|stop|ai info|train ai|alerts|spawn]
 
 permissions:
   cwguard.alerts:

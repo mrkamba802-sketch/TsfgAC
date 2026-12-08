@@ -791,6 +791,39 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             return true;
         }
 
+        if (args.length == 2 && args[0].equalsIgnoreCase("train")
+                && args[1].equalsIgnoreCase("ai")) {
+            if (aimAiCheck == null) {
+                sender.sendMessage("§cAim AI отключён в config.yml.");
+                return true;
+            }
+
+            sender.sendMessage("§eAim AI: переобучение на собранных данных...");
+            AimAiCheck.TrainingResult result = aimAiCheck.trainFromCollectedData();
+            if (!result.active()) {
+                sender.sendMessage("§cAim AI сейчас выключен; обучение не запущено.");
+                return true;
+            }
+
+            sender.sendMessage("§7CHEAT: §f" + result.cheatSamples()
+                    + "/" + result.requiredCheatSamples());
+            sender.sendMessage("§7LEGIT: §f" + result.legitSamples()
+                    + "/" + result.requiredLegitSamples());
+            if (result.modelReady()) {
+                sender.sendMessage("§aМодель Aim AI переобучена и активна. Перезапуск сервера не требуется.");
+            } else {
+                int missingCheat = Math.max(0,
+                        result.requiredCheatSamples() - result.cheatSamples());
+                int missingLegit = Math.max(0,
+                        result.requiredLegitSamples() - result.legitSamples());
+                sender.sendMessage("§eНедостаточно данных для активации модели.");
+                sender.sendMessage("§7Нужно ещё: CHEAT §f" + missingCheat
+                        + "§7, LEGIT §f" + missingLegit + "§7 образцов.");
+            }
+            sender.sendMessage("§7Учитываются только завершённые обучающие сессии.");
+            return true;
+        }
+
         if (args.length == 1 && args[0].equalsIgnoreCase("reload")) {
             sender.sendMessage("§eПерезагружаю конфигурацию и проверки CWguard...");
             getServer().getPluginManager().disablePlugin(this);
@@ -921,6 +954,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§f/cwguard start legit <игрок> §8— обучить метке LEGIT");
         sender.sendMessage("§f/cwguard stop <игрок> §8— остановить обучение игрока");
         sender.sendMessage("§f/cwguard ai info §8— статистика образцов и состояние модели");
+        sender.sendMessage("§f/cwguard train ai §8— переобучить модель без перезапуска сервера");
         sender.sendMessage("");
         sender.sendMessage("§7FakeHit:");
         sender.sendMessage("§f/cwguard spawn bot <1s|5m|1h> §8— создать бота для себя");
@@ -935,6 +969,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("");
         sender.sendMessage("§8§m------------- §bAim AI §8§m-------------");
         sender.sendMessage("§f/cwguard ai info §8— количество сохранённых образцов, прогресс и модель");
+        sender.sendMessage("§f/cwguard train ai §8— вручную переобучить модель на завершённых сессиях");
         sender.sendMessage("§f/cwguard start cheat <игрок> §8— сбор примеров с меткой CHEAT");
         sender.sendMessage("§f/cwguard start legit <игрок> §8— сбор примеров с меткой LEGIT");
         sender.sendMessage("§f/cwguard stop <игрок> §8— отменить текущую сессию");
@@ -1032,13 +1067,15 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 candidates.add("alerts");
             }
             if (admin) {
-                candidates.addAll(List.of("start", "stop", "reload", "ai", "spawn"));
+                candidates.addAll(List.of("start", "stop", "reload", "ai", "train", "spawn"));
             }
         } else if (args.length == 2) {
             if (admin && args[0].equalsIgnoreCase("start")) {
                 candidates.addAll(List.of("cheat", "legit"));
             } else if (admin && args[0].equalsIgnoreCase("ai")) {
                 candidates.addAll(List.of("info", "help"));
+            } else if (admin && args[0].equalsIgnoreCase("train")) {
+                candidates.add("ai");
             } else if (admin && args[0].equalsIgnoreCase("stop")) {
                 for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
                     candidates.add(player.getName());

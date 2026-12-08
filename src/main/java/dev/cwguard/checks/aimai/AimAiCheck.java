@@ -403,6 +403,22 @@ public final class AimAiCheck implements PacketCheck, Listener {
         return true;
     }
 
+    /**
+     * Rebuilds the in-memory classifier from all completed, labelled samples.
+     * The current data file is saved again, and no server/plugin restart is needed.
+     * Partially completed training sessions are deliberately excluded until finished.
+     */
+    public TrainingResult trainFromCollectedData() {
+        if (!active) {
+            return new TrainingResult(false, cheatSamples.size(), legitSamples.size(),
+                    cheatTrainingHits, legitTrainingHits, model != null);
+        }
+        rebuildModel();
+        saveTrainingData();
+        return new TrainingResult(true, cheatSamples.size(), legitSamples.size(),
+                cheatTrainingHits, legitTrainingHits, model != null);
+    }
+
     public TrainingStats getTrainingStats() {
         List<TrainingProgress> sessions = new ArrayList<>();
         for (TrainingSession session : trainingSessions.values()) {
@@ -643,6 +659,16 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     private static long millisToNanos(int milliseconds) {
         return milliseconds * 1_000_000L;
+    }
+
+    public record TrainingResult(
+            boolean active,
+            int cheatSamples,
+            int legitSamples,
+            int requiredCheatSamples,
+            int requiredLegitSamples,
+            boolean modelReady
+    ) {
     }
 
     public record TrainingStats(
