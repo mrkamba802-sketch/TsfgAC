@@ -1,6 +1,8 @@
 package dev.cwguard.checks.aimai;
 
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import dev.cwguard.checks.PacketCheck;
 import dev.cwguard.alerts.AlertManager;
@@ -17,7 +19,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -136,7 +137,27 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        if (!active || !WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+        if (!active) {
+            return;
+        }
+
+        // Minecraft 1.8–1.21.11 sends attacks and entity interactions in the
+        // same packet. Cancel ATTACK only; right-click interactions remain usable.
+        if (event.getPacketType() == PacketType.Play.Client.INTERACT_ENTITY) {
+            UUID playerId = event.getUser().getUUID();
+            if (playerId != null) {
+                WrapperPlayClientInteractEntity interaction =
+                        new WrapperPlayClientInteractEntity(event);
+                if (interaction.getAction()
+                        == WrapperPlayClientInteractEntity.InteractAction.ATTACK
+                        && isAttackBlocked(playerId, System.nanoTime())) {
+                    event.setCancelled(true);
+                }
+            }
+            return;
+        }
+
+        if (!WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
             return;
         }
 
@@ -188,16 +209,6 @@ public final class AimAiCheck implements PacketCheck, Listener {
      * players, NPCs represented as entities, mobs, item frames, and others.
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onPrePlayerAttack(PrePlayerAttackEntityEvent event) {
-        if (!active || !event.willAttack()) {
-            return;
-        }
-        if (isAttackBlocked(event.getPlayer().getUniqueId(), System.nanoTime())) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
         if (!active || !(event.getDamager() instanceof Player attacker)
                 || event.getFinalDamage() <= 0.0
@@ -238,14 +249,19 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     private boolean isAttackBlocked(UUID playerId, long nowNanos) {
         Long until = attackBlockUntilNanos.get(playerId);
-        if (until == null) {
-            return false;
-        }
-        if (nowNanos >= until) {
-            attackBlockUntilNanos.remove(playerId, until);
+        if (!shouldCancelAttackPacket(true, until, nowNanos)) {
+            if (until != null && nowNanos >= until) {
+                attackBlockUntilNanos.remove(playerId, until);
+            }
             return false;
         }
         return true;
+    }
+
+    static boolean shouldCancelAttackPacket(boolean attackAction,
+                                             Long blockedUntilNanos,
+                                             long nowNanos) {
+        return attackAction && blockedUntilNanos != null && blockedUntilNanos > nowNanos;
     }
 
     private double[] extractFeatures(Player attacker, Entity target) {
