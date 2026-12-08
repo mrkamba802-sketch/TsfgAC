@@ -438,7 +438,10 @@ checks:
       enabled: false
 
 
-# Independent supervised Aim AI. The legacy alerts section above is unchanged.
+# Independent supervised PvP Aim AI. Only successful player-vs-player melee hits
+# are collected; mob and utility-entity hits are intentionally excluded.
+# Feature schema v2 adds packet timing, angular acceleration and repeated-target
+# tracking data. Legacy v1 samples remain in the data file but are not used.
 aim-ai:
   enabled: true
   training:

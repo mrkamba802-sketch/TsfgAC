@@ -31,6 +31,8 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -74,6 +76,10 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final File trainingFile;
     private final File alertPreferencesFile;
     private final Map<UUID, RotationState> rotationStates = new ConcurrentHashMap<>();
+    // Accessed only from Bukkit's server thread; each attacker keeps a small,
+    // short-lived history for the last few PvP targets.
+    private final Map<UUID, LinkedHashMap<UUID, TargetObservation>> targetHistories =
+            new HashMap<>();
     private final Map<UUID, TrainingSession> trainingSessions = new ConcurrentHashMap<>();
     private final Map<UUID, DetectionState> detectionStates = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastAlertNanos = new ConcurrentHashMap<>();
@@ -204,9 +210,8 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     /**
-     * The target is intentionally not restricted to LivingEntity.
-     * Any entity with a successful Bukkit melee damage event can be a target:
-     * players, NPCs represented as entities, mobs, item frames, and others.
+     * Aim AI is trained and evaluated only on player-versus-player melee hits.
+     * This keeps PvP aim samples separate from mob and utility-entity combat.
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
@@ -217,8 +222,8 @@ public final class AimAiCheck implements PacketCheck, Listener {
             return;
         }
 
-        Entity target = event.getEntity();
-        if (target.getUniqueId().equals(attacker.getUniqueId())
+        if (!(event.getEntity() instanceof Player target)
+                || target.getUniqueId().equals(attacker.getUniqueId())
                 || !target.getWorld().equals(attacker.getWorld())) {
             return;
         }
@@ -227,7 +232,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         UUID attackerId = attacker.getUniqueId();
         TrainingSession session = trainingSessions.get(attackerId);
         if (session != null) {
-            recordTrainingHit(attacker, session, features, target.getType().name());
+            recordTrainingHit(attacker, session, features, "PLAYER");
             return;
         }
 
@@ -264,7 +269,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         return attackAction && blockedUntilNanos != null && blockedUntilNanos > nowNanos;
     }
 
-    private double[] extractFeatures(Player attacker, Entity target) {
+    private double[] extractFeatures(Player attacker, Player target) {
         long now = System.nanoTime();
         List<AimAiMath.RotationSample> samples = new ArrayList<>();
         RotationState state = rotationStates.get(attacker.getUniqueId());
@@ -274,13 +279,9 @@ public final class AimAiCheck implements PacketCheck, Listener {
                 samples.addAll(state.samples);
             }
         }
-        if (samples.isEmpty()) {
-            Location location = attacker.getLocation();
-            samples.add(new AimAiMath.RotationSample(
-                    location.getYaw(), location.getPitch(), now));
-        }
 
         Location eye = attacker.getEyeLocation();
+        Location camera = attacker.getLocation();
         var box = target.getBoundingBox();
         double dx = box.getCenterX() - eye.getX();
         double dy = box.getCenterY() - eye.getY();
@@ -288,7 +289,74 @@ public final class AimAiCheck implements PacketCheck, Listener {
         double horizontalDistance = Math.hypot(dx, dz);
         double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
         double targetPitch = -Math.toDegrees(Math.atan2(dy, horizontalDistance));
-        return AimAiMath.extractFeatures(samples, targetYaw, targetPitch);
+
+        if (samples.isEmpty()) {
+            samples.add(new AimAiMath.RotationSample(
+                    camera.getYaw(), camera.getPitch(), now));
+        }
+
+        double currentAimError = AimAiMath.angularError(
+                camera.getYaw(), camera.getPitch(), targetYaw, targetPitch);
+        AimAiMath.TargetMotionFeatures targetMotion = observeTargetMotion(
+                attacker, target, now, targetYaw, targetPitch,
+                camera.getYaw(), camera.getPitch(), currentAimError);
+        return AimAiMath.extractFeatures(samples, targetYaw, targetPitch, targetMotion);
+    }
+
+    private AimAiMath.TargetMotionFeatures observeTargetMotion(
+            Player attacker, Player target, long now,
+            double targetYaw, double targetPitch,
+            float playerYaw, float playerPitch, double currentAimError) {
+        UUID attackerId = attacker.getUniqueId();
+        UUID targetId = target.getUniqueId();
+        LinkedHashMap<UUID, TargetObservation> history =
+                targetHistories.computeIfAbsent(attackerId, ignored -> new LinkedHashMap<>());
+
+        history.values().removeIf(previous ->
+                now - previous.timestampNanos() > 5_000_000_000L);
+
+        TargetObservation previous = history.remove(targetId);
+        AimAiMath.TargetMotionFeatures result =
+                new AimAiMath.TargetMotionFeatures(0.0, 0.0, 0.0, false);
+
+        if (previous != null) {
+            long elapsedNanos = now - previous.timestampNanos();
+            if (elapsedNanos >= 30_000_000L && elapsedNanos <= 1_500_000_000L) {
+                double elapsedSeconds = elapsedNanos / 1_000_000_000.0;
+                double targetYawDelta = AimAiMath.wrapDegrees(targetYaw - previous.targetYaw());
+                double targetPitchDelta = targetPitch - previous.targetPitch();
+                double playerYawDelta = AimAiMath.wrapDegrees(playerYaw - previous.playerYaw());
+                double playerPitchDelta = playerPitch - previous.playerPitch();
+
+                double targetTurn = Math.hypot(targetYawDelta, targetPitchDelta);
+                double playerTurn = Math.hypot(playerYawDelta, playerPitchDelta);
+                double alignment = 0.0;
+                if (targetTurn > 0.01 && playerTurn > 0.01) {
+                    alignment = (targetYawDelta * playerYawDelta
+                            + targetPitchDelta * playerPitchDelta)
+                            / (targetTurn * playerTurn);
+                    alignment = Math.max(-1.0, Math.min(1.0, alignment));
+                }
+
+                double targetAngularSpeed = targetTurn / elapsedSeconds;
+                double aimErrorChange = (currentAimError - previous.aimError())
+                        / elapsedSeconds;
+                result = new AimAiMath.TargetMotionFeatures(
+                        Double.isFinite(targetAngularSpeed) ? targetAngularSpeed : 0.0,
+                        Double.isFinite(alignment) ? alignment : 0.0,
+                        Double.isFinite(aimErrorChange) ? aimErrorChange : 0.0,
+                        true);
+            }
+        }
+
+        history.put(targetId, new TargetObservation(
+                targetYaw, targetPitch, playerYaw, playerPitch,
+                currentAimError, now));
+        while (history.size() > 8) {
+            UUID oldestTarget = history.keySet().iterator().next();
+            history.remove(oldestTarget);
+        }
+        return result;
     }
 
     private void recordTrainingHit(Player attacker, TrainingSession session,
@@ -479,7 +547,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
                 + target.getName() + " &7| Label: &f" + label.name()
                 + " &7| Required successful melee hits: &f" + requiredHits);
         target.sendMessage(ChatColor.translateAlternateColorCodes('&',
-                "&e[CWguard] &7Your successful melee hits are being sampled for Aim AI training."));
+                "&e[CWguard] &7Your successful player-vs-player melee hits are being sampled for Aim AI training."));
         return true;
     }
 
@@ -633,8 +701,14 @@ public final class AimAiCheck implements PacketCheck, Listener {
             return;
         }
         FileConfiguration data = YamlConfiguration.loadConfiguration(trainingFile);
-        readSamples(data.getStringList("data.cheat"), cheatSamples);
-        readSamples(data.getStringList("data.legit"), legitSamples);
+        int formatVersion = data.getInt("format-version", 1);
+        if (formatVersion == 2) {
+            readSamples(data.getStringList("data-v2.cheat"), cheatSamples);
+            readSamples(data.getStringList("data-v2.legit"), legitSamples);
+        } else if (data.contains("data.cheat") || data.contains("data.legit")) {
+            plugin.getLogger().info("Aim AI: legacy 7-feature training samples were preserved "
+                    + "but are not loaded by the PvP temporal model. Collect new CHEAT and LEGIT samples.");
+        }
         trimSamples(cheatSamples);
         trimSamples(legitSamples);
     }
@@ -665,10 +739,13 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     private void saveTrainingData() {
-        FileConfiguration data = new YamlConfiguration();
-        data.set("format-version", 1);
-        data.set("data.cheat", encodeSamples(cheatSamples));
-        data.set("data.legit", encodeSamples(legitSamples));
+        // Load the existing file before updating it so legacy v1 samples remain
+        // intact for backup/reference; the new model reads only data-v2.
+        FileConfiguration data = YamlConfiguration.loadConfiguration(trainingFile);
+        data.set("format-version", 2);
+        data.set("feature-count", AimAiMath.FEATURE_COUNT);
+        data.set("data-v2.cheat", encodeSamples(cheatSamples));
+        data.set("data-v2.legit", encodeSamples(legitSamples));
         try {
             File parent = trainingFile.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
@@ -741,6 +818,13 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
     }
 
+    private void clearTargetHistory(UUID playerId) {
+        targetHistories.remove(playerId);
+        for (LinkedHashMap<UUID, TargetObservation> history : targetHistories.values()) {
+            history.remove(playerId);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (!active) {
@@ -748,6 +832,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
         UUID playerId = event.getPlayer().getUniqueId();
         rotationStates.remove(playerId);
+        clearTargetHistory(playerId);
         detectionStates.remove(playerId);
         lastAlertNanos.remove(playerId);
         attackBlockUntilNanos.remove(playerId);
@@ -762,14 +847,18 @@ public final class AimAiCheck implements PacketCheck, Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldChange(PlayerChangedWorldEvent event) {
         if (active) {
-            rotationStates.remove(event.getPlayer().getUniqueId());
+            UUID playerId = event.getPlayer().getUniqueId();
+            rotationStates.remove(playerId);
+            clearTargetHistory(playerId);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
         if (active) {
-            rotationStates.remove(event.getPlayer().getUniqueId());
+            UUID playerId = event.getPlayer().getUniqueId();
+            rotationStates.remove(playerId);
+            clearTargetHistory(playerId);
         }
     }
 
@@ -786,6 +875,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
         trainingSessions.clear();
         rotationStates.clear();
+        targetHistories.clear();
         detectionStates.clear();
         lastAlertNanos.clear();
         attackBlockUntilNanos.clear();
@@ -862,6 +952,16 @@ public final class AimAiCheck implements PacketCheck, Listener {
         private boolean hasRotation;
         private float lastYaw;
         private float lastPitch;
+    }
+
+    private record TargetObservation(
+            double targetYaw,
+            double targetPitch,
+            float playerYaw,
+            float playerPitch,
+            double aimError,
+            long timestampNanos
+    ) {
     }
 
     private static final class DetectionState {
