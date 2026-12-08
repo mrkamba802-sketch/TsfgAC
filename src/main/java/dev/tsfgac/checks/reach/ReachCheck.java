@@ -145,7 +145,11 @@ public final class ReachCheck implements Listener {
 
         if (state.suspiciousHits >= requiredSuspiciousHits && !state.flaggedThisWindow) {
             state.flaggedThisWindow = true;
-            alerts.recordViolation(attacker, checkName);
+            alerts.recordViolation(attacker, checkName,
+                    "&7distance=&e" + round(distance)
+                            + " &7allowed=&f" + round(allowedReach)
+                            + " &7hits=&e" + state.suspiciousHits + "/" + requiredSuspiciousHits
+                            + " &7target=&f" + target.getType());
         }
     }
 

@@ -10,6 +10,7 @@ import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
 import dev.tsfgac.checks.reach.ReachCheck;
 import dev.tsfgac.checks.wallhit.WallHitCheck;
+import dev.tsfgac.checks.velocity.VelocityCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -26,7 +27,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
     private static final Pattern BOT_DURATION_PATTERN = Pattern.compile("^(\\d+)([smh])$", Pattern.CASE_INSENSITIVE);
     private static final long MAX_MANUAL_BOT_DURATION_SECONDS = 7L * 24L * 60L * 60L;
-    private static final String ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
+    private static final String ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}";
+    private static final String OLD_ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
     private static final String LEGACY_ALERT_FORMAT = "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})";
 
     private AlertManager alertManager;
@@ -36,6 +38,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
+    private VelocityCheck velocityCheck;
     private FakeHitCheck fakeHitCheck;
     private AimACheck aimACheck;
     private AimBCheck aimBCheck;
@@ -56,7 +59,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
 
         String configuredAlertFormat = alertConfig.getString("format");
-        if (configuredAlertFormat == null || configuredAlertFormat.equals(LEGACY_ALERT_FORMAT)) {
+        if (configuredAlertFormat == null
+                || configuredAlertFormat.equals(LEGACY_ALERT_FORMAT)
+                || configuredAlertFormat.equals(OLD_ALERT_FORMAT)) {
             alertConfig.set("format", ALERT_FORMAT);
             saveConfig();
         }
@@ -274,6 +279,57 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             reachCheck = new ReachCheck(this, reachConfig, alertManager);
         }
 
+        // Velocity compares player movement with Paper's applied knockback
+        // vector. The event vector reflects the player's effective resistance attributes.
+        ConfigurationSection velocityConfig = checksConfig.getConfigurationSection("velocity");
+        boolean velocityConfigChanged = velocityConfig == null;
+        if (velocityConfig == null) {
+            velocityConfig = checksConfig.createSection("velocity");
+            velocityConfig.set("enabled", true);
+            velocityConfig.set("check-name", "Velocity");
+            velocityConfig.set("minimum-horizontal-impulse", 0.12);
+            velocityConfig.set("sample-ticks", 4);
+            velocityConfig.set("expected-displacement-multiplier", 1.25);
+            velocityConfig.set("minimum-response-ratio", 0.12);
+            velocityConfig.set("required-suspicious-events", 3);
+            velocityConfig.set("evidence-window-ms", 8000);
+            velocityConfig.set("debug.enabled", false);
+        }
+        if (!velocityConfig.contains("minimum-horizontal-impulse")) {
+            velocityConfig.set("minimum-horizontal-impulse", 0.12);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("sample-ticks")) {
+            velocityConfig.set("sample-ticks", 4);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("expected-displacement-multiplier")) {
+            velocityConfig.set("expected-displacement-multiplier", 1.25);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("minimum-response-ratio")) {
+            velocityConfig.set("minimum-response-ratio", 0.12);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("required-suspicious-events")) {
+            velocityConfig.set("required-suspicious-events", 3);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("evidence-window-ms")) {
+            velocityConfig.set("evidence-window-ms", 8000);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("debug.enabled")) {
+            velocityConfig.set("debug.enabled", false);
+            velocityConfigChanged = true;
+        }
+        if (velocityConfigChanged) {
+            saveConfig();
+        }
+        if (velocityConfig.getBoolean("enabled", true)) {
+            velocityCheck = new VelocityCheck(this, velocityConfig, alertManager);
+        }
+
         // Add Aim-A defaults for existing config files without overwriting
         // thresholds already chosen by the server owner.
         ConfigurationSection aimAConfig = checksConfig.getConfigurationSection("aim-a");
@@ -400,6 +456,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("Reach melee distance check enabled.");
         }
 
+        if (velocityCheck != null) {
+            getServer().getPluginManager().registerEvents(velocityCheck, this);
+            getLogger().info("Velocity knockback response check enabled (alert-only).");
+        }
+
         if (fakeHitCheck != null) {
             getServer().getPluginManager().registerEvents(fakeHitCheck, this);
             getLogger().info("FakeHit decoy check enabled.");
@@ -417,7 +478,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
-                && wallHitCheck == null && reachCheck == null && fakeHitCheck == null
+                && wallHitCheck == null && reachCheck == null && velocityCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
@@ -584,6 +645,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (reachCheck != null) {
             reachCheck.clear();
         }
+        if (velocityCheck != null) {
+            velocityCheck.clear();
+        }
         if (fakeHitCheck != null) {
             fakeHitCheck.clear();
         }
@@ -605,6 +669,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         noSlowCheck = null;
         wallHitCheck = null;
         reachCheck = null;
+        velocityCheck = null;
         fakeHitCheck = null;
         aimACheck = null;
         aimBCheck = null;

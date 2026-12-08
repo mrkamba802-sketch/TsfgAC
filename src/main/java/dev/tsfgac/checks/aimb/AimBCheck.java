@@ -360,7 +360,13 @@ public final class AimBCheck implements PacketCheck, Listener {
         }
 
         if (confirmed) {
-            alerts.recordViolation(player, checkName);
+            alerts.recordViolation(player, checkName,
+                    "&7speed-cv=&e" + round(metrics.angularSpeedCoefficientOfVariation())
+                            + " &7direction=&e" + round(metrics.directionConsistency())
+                            + " &7rotation=&f" + round(metrics.totalRotation()) + "°"
+                            + " &7before=&f" + round(beforeError) + "°"
+                            + " &7after=&f" + round(afterError) + "°"
+                            + " &7events=&e" + eventCount + "/" + requiredEvents);
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName

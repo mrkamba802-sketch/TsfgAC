@@ -7,15 +7,17 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `FakeHit`, `Aim-A`, `Aim-B`
-- Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `FakeHit`, `Aim-A`, `Aim-B`
+- Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
-- NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses.
+- NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
+- Velocity compares post-knockback movement with Paper's applied impulse, uses the player's effective knockback-resistance attribute, and is alert-only.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
-- Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts.
+- Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
+- FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
 - Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis; GCD blocks the next melee hit after confirmation, while SNAP blocks the hit that confirms its repeated evidence.
 - Aim-B analyses recent camera turns at attack time and looks for repeated, unusually even angular speed and direction while converging on a living target; it cancels the hit that confirms the required evidence.
 

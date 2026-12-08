@@ -13,8 +13,8 @@ alerts:
   # Each violation count is queued and sent separately in order.
   # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
   cooldown-seconds: 3.0
-  # Supported placeholders: {player}, {check}, {violations}
-  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
+  # Supported placeholders: {player}, {check}, {details}, {violations}
+  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}"
 
 checks:
   air-stuck:
@@ -311,6 +311,21 @@ checks:
     suspicion-window-ms: 1500
     exemptions:
       spectator: true
+    debug:
+      enabled: false
+
+  velocity:
+    enabled: true
+    check-name: "Velocity"
+    # Evaluate movement along the server-applied knockback direction.
+    # Resistance attributes from armor/equipment are included in Paper's event.
+    minimum-horizontal-impulse: 0.12
+    sample-ticks: 4
+    expected-displacement-multiplier: 1.25
+    # Require extremely low directional response and repeated evidence.
+    minimum-response-ratio: 0.12
+    required-suspicious-events: 3
+    evidence-window-ms: 8000
     debug:
       enabled: false
 

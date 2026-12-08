@@ -440,7 +440,12 @@ public final class AimACheck implements PacketCheck, Listener {
         }
 
         if (confirmed) {
-            alerts.recordViolation(player, checkName + " (SNAP)");
+            alerts.recordViolation(player, checkName + " (SNAP)",
+                    "&7angle=&e" + round(snap.magnitude()) + "°"
+                            + " &7before=&f" + round(beforeError) + "°"
+                            + " &7after=&f" + round(afterError) + "°"
+                            + " &7events=&e" + eventCount + "/" + snapRequiredEvents
+                            + " &7targets=&f" + distinctTargets);
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName
@@ -471,7 +476,10 @@ public final class AimACheck implements PacketCheck, Listener {
                 return;
             }
 
-            alerts.recordViolation(player, checkName + " (" + subcheck + ")");
+            String alertDetails = details
+                    .replace("fit=", "&7fit=&e")
+                    .replace(", step=", " &7step=&e");
+            alerts.recordViolation(player, checkName + " (" + subcheck + ")", alertDetails);
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName

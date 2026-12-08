@@ -194,7 +194,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 initialLocation.getX(),
                 initialLocation.getY() + FLY_HEIGHT,
                 initialLocation.getZ(),
-                initialLocation.getYaw()
+                initialLocation.getYaw(),
+                source
         );
 
         if (activeBots.putIfAbsent(ownerId, activeBot) != null) {
@@ -477,9 +478,14 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         Player attacker = plugin.getServer().getPlayer(attackerId);
         if (attacker != null && attacker.isOnline()) {
-            // Use the existing FakeHit check name and AlertManager. No new
-            // alert channel or message format is introduced.
-            alerts.recordViolation(attacker, checkName);
+            double botDistance = distanceToBot(attacker, activeBot);
+            double ageSeconds = Math.max(0.0,
+                    (System.nanoTime() - activeBot.spawnedAtNanos) / 1_000_000_000.0);
+            String details = "&7bot=&e" + reference.bot().profileName()
+                    + " &7distance=&e" + String.format(java.util.Locale.ROOT, "%.2f", botDistance)
+                    + " &7source=" + (activeBot.source.equals("manual") ? "&bmanual" : "&aauto")
+                    + " &7age=&f" + String.format(java.util.Locale.ROOT, "%.1f", ageSeconds) + "s";
+            alerts.recordViolation(attacker, checkName, details);
 
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + attacker.getName()
@@ -491,6 +497,17 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         }
 
         removeBot(attackerId, activeBot, true);
+    }
+
+    private double distanceToBot(Player attacker, ActiveBot activeBot) {
+        Location eye = attacker.getEyeLocation();
+        double dx = Math.max(Math.abs(eye.getX() - activeBot.bot.x) - 0.30, 0.0);
+        double dz = Math.max(Math.abs(eye.getZ() - activeBot.bot.z) - 0.30, 0.0);
+        double minimumY = activeBot.bot.y;
+        double maximumY = minimumY + 1.80;
+        double dy = eye.getY() < minimumY ? minimumY - eye.getY()
+                : eye.getY() > maximumY ? eye.getY() - maximumY : 0.0;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     private void removeBot(UUID ownerId, ActiveBot activeBot, boolean sendPackets) {
@@ -602,6 +619,8 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private static final class ActiveBot {
         private final FakeBot bot;
         private final AtomicBoolean hitDetected = new AtomicBoolean(false);
+        private final String source;
+        private final long spawnedAtNanos = System.nanoTime();
         private volatile BukkitTask removalTask;
         private volatile BukkitTask movementTask;
         private volatile float latestYaw;
@@ -614,9 +633,11 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 double x,
                 double y,
                 double z,
-                float initialYaw
+                float initialYaw,
+                String source
         ) {
             this.bot = bot;
+            this.source = source;
             this.bot.x = x;
             this.bot.y = y;
             this.bot.z = z;

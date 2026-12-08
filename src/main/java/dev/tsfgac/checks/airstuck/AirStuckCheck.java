@@ -418,7 +418,10 @@ public final class AirStuckCheck implements PacketCheck {
             );
 
             if (candidate) {
-                state.violations = alerts.recordViolation(player, checkName + " (Air)");
+                state.violations = alerts.recordViolation(player, checkName + " (Air)",
+                        "&7frozenTicks=&e" + state.tracker.getFrozenTicks()
+                                + " &7fallDistance=&f" + String.format(java.util.Locale.ROOT, "%.2f", player.getFallDistance())
+                                + " &7airborneTicks=&f" + state.airborneTicks);
 
                 Location launchPosition = state.lastGroundedLocation;
                 if (returnToJumpOrigin
@@ -778,7 +781,11 @@ public final class AirStuckCheck implements PacketCheck {
         }
 
         if (violation) {
-            int violations = alerts.recordViolation(player, checkName + " (Ground)");
+            int violations = alerts.recordViolation(player, checkName + " (Ground)",
+                    "&7suspiciousTicks=&e" + state.groundTracker.getSuspiciousTicks()
+                            + " &7heartbeatTicks=&f" + state.groundTracker.getHeartbeatSuspiciousTicks()
+                            + " &7noPositionTicks=&f" + state.clientTicksSincePositionPacket
+                            + " &7clearPath=&e" + clearMovementPath);
             if (debug) {
                 plugin.getLogger().info(
                         "[CWguard debug] " + player.getName()

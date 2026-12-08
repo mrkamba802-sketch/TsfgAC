@@ -329,7 +329,8 @@ public final class NoSlowCheck implements Listener {
             if (elapsedTicks < minimumFoodUseTicks) {
                 event.setCancelled(true);
                 registerViolation(player, state,
-                        "fast-eat:" + elapsedTicks + "t");
+                        "&7reason=&cfast-eat &7duration=&e" + elapsedTicks + "t"
+                                + " &7minimum=&f" + minimumFoodUseTicks + "t");
                 state.suspicious = true;
                 state.suspicionHoldTicks = fastUseRetryLockTicks;
                 state.suspiciousTicks = 0;
@@ -556,7 +557,13 @@ public final class NoSlowCheck implements Listener {
                         state.useBlockedUntilTick, currentTick + 20L
                 );
                 registerViolation(player, state,
-                        "move-while-using:" + String.format("%.3f", actualSpeed));
+                        "&7speed=&e" + String.format(java.util.Locale.ROOT, "%.3f", actualSpeed)
+                                + " b/t &7limit=&f"
+                                + String.format(java.util.Locale.ROOT, "%.3f", predictedSpeed + allowedInput)
+                                + " b/t &7coast=&f"
+                                + String.format(java.util.Locale.ROOT, "%.3f", predictedSpeed)
+                                + " b/t &7sprint=&e" + player.isSprinting()
+                                + " &7water=&e" + inWater);
                 if (blockEatingWhileSuspicious && player.hasActiveItem()
                         && isConsumable(player.getActiveItem().getType())) {
                     blockActiveUse(player, state, 20);
@@ -609,7 +616,7 @@ public final class NoSlowCheck implements Listener {
             String evidence
     ) {
         // AlertManager owns the shared VL and applies its 40-second inactivity decay.
-        state.violations = alerts.recordViolation(player, checkName);
+        state.violations = alerts.recordViolation(player, checkName, evidence);
         if (debug) {
             plugin.getLogger().info("[CWguard debug] " + player.getName()
                     + " check=" + checkName + " vl=" + state.violations

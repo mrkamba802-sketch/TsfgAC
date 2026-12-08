@@ -48,7 +48,7 @@ public final class AlertManager implements Listener {
         this.enabled = enabled;
         this.permission = permission == null ? "" : permission.trim();
         this.format = format == null || format.isBlank()
-                ? "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
+                ? "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}"
                 : format;
         this.sendToConsole = sendToConsole;
         this.cooldownNanos = (long) (Math.max(0.0, cooldownSeconds) * 1_000_000_000L);
@@ -59,6 +59,14 @@ public final class AlertManager implements Listener {
      * decay timer, queues the resulting count and returns the current VL.
      */
     public int recordViolation(Player target, String checkName) {
+        return recordViolation(target, checkName, "");
+    }
+
+    /**
+     * Adds one violation and queues its diagnostic details with that exact VL.
+     * Details may contain legacy ampersand colour codes.
+     */
+    public int recordViolation(Player target, String checkName, String details) {
         if (target == null || !target.isOnline()) {
             return 0;
         }
@@ -71,7 +79,9 @@ public final class AlertManager implements Listener {
         scheduleDecay(key, state);
 
         if (enabled) {
-            state.pendingViolations.addLast(state.violations);
+            state.pendingViolations.addLast(new PendingAlert(
+                    state.violations, details == null ? "" : details
+            ));
             dispatchNext(target, checkName, state);
         }
         return state.violations;
@@ -91,7 +101,7 @@ public final class AlertManager implements Listener {
         AlertState state = states.computeIfAbsent(key, ignored -> new AlertState());
         state.violations = Math.max(state.violations, violations);
         scheduleDecay(key, state);
-        state.pendingViolations.addLast(violations);
+        state.pendingViolations.addLast(new PendingAlert(violations, ""));
         dispatchNext(target, checkName, state);
     }
 
@@ -195,8 +205,8 @@ public final class AlertManager implements Listener {
             return;
         }
 
-        int nextViolation = state.pendingViolations.removeFirst();
-        send(target, checkName, nextViolation);
+        PendingAlert nextAlert = state.pendingViolations.removeFirst();
+        send(target, checkName, nextAlert.violations(), nextAlert.details());
         state.nextAllowedNanos = System.nanoTime() + cooldownNanos;
 
         if (!state.pendingViolations.isEmpty()) {
@@ -206,10 +216,11 @@ public final class AlertManager implements Listener {
         }
     }
 
-    private void send(Player target, String checkName, int violations) {
+    private void send(Player target, String checkName, int violations, String details) {
         String message = format
                 .replace("{player}", target.getName())
                 .replace("{check}", checkName)
+                .replace("{details}", details == null ? "" : details)
                 .replace("{violations}", Integer.toString(violations));
 
         message = ChatColor.translateAlternateColorCodes('&', message);
@@ -290,8 +301,10 @@ public final class AlertManager implements Listener {
 
     private record AlertKey(UUID playerId, String checkName) {}
 
+    private record PendingAlert(int violations, String details) {}
+
     private static final class AlertState {
-        private final ArrayDeque<Integer> pendingViolations = new ArrayDeque<>();
+        private final ArrayDeque<PendingAlert> pendingViolations = new ArrayDeque<>();
         private int violations;
         private long nextAllowedNanos;
         private BukkitTask pendingTask;
