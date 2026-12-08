@@ -106,8 +106,9 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     }
 
     /**
-     * Handles slot changes and inventory actions, then cancels the actual
-     * serverbound item-use packet when a pearl was just selected or moved.
+     * Tracks inventory/slot packet context. Generic use packets are not
+     * cancelled because they do not identify their item; actual pearl use is
+     * validated against the server-authoritative hand in Bukkit events.
      */
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
@@ -229,24 +230,11 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return;
         }
 
-        // PacketReceiveEvent is cancellable: this prevents the server from
-        // processing the use action at all, rather than cancelling after launch.
-        event.setCancelled(true);
-
-        String reason = recentPearlInventoryAction
-                ? "inventory-pearl-swap"
-                : rapidSwapWithPearlSelected ? "rapid-pearl-slot-swap" : "quick-pearl-slot";
-        long clickAgeMillis = activity.lastPearlInventoryActionNanos() <= 0L
-                ? -1L
-                : Math.max(0L, (now - activity.lastPearlInventoryActionNanos()) / 1_000_000L);
-        String details = "&7hand=&e" + hand.name()
-                + " &7reason=&c" + reason
-                + " &7clickAgeMs=&e" + clickAgeMillis
-                + " &7window=&f" + activity.lastInventoryWindowId()
-                + " &7slot=&f" + activity.lastInventorySlot()
-                + " &7clickType=&f" + activity.lastInventoryClickType();
-
-        queueViolation(playerId, details, "packet-cancelled", reason);
+        // Do not cancel the generic use packet: it contains no item type and
+        // can also represent a completely legitimate pearl use. The Bukkit
+        // interaction below validates the authoritative server-side hand,
+        // and ProjectileLaunchEvent is the final enforcement point.
+        return;
     }
 
     private boolean clickTouchesPearl(WrapperPlayClientClickWindow click) {
@@ -371,7 +359,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         });
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onPearlUse(PlayerInteractEvent event) {
         Action action = event.getAction();
         if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) {
@@ -405,37 +393,26 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             heldSlots.put(playerId, slotState);
         }
 
-        PacketActivity activity = packetActivity.get(playerId);
-        boolean recentPacketSwap = hand == EquipmentSlot.HAND
-                && hasRecentPearlPacketAction(activity, now);
-        long heldForNanos = now - slotState.selectedAtNanos();
-        boolean slotStable = ClickPearlMath.isSelectionStable(
-                heldForNanos, minimumHeldTimeNanos
-        );
-
         boolean allowed = ClickPearlMath.isAllowedHandUse(
                 eventHandHasPearl,
                 serverHandHasPearl,
                 hand == EquipmentSlot.OFF_HAND,
-                allowOffhand,
-                recentPacketSwap,
-                slotStable
+                allowOffhand
         );
 
         if (!allowed) {
             event.setUseInteractedBlock(Event.Result.DENY);
             event.setUseItemInHand(Event.Result.DENY);
-            event.setCancelled(true);
 
-            String reason = !serverHandHasPearl ? "pearl-not-in-server-hand"
-                    : !eventHandHasPearl ? "event-hand-item-mismatch"
-                    : recentPacketSwap ? "packet-inventory-swap"
-                    : "quick-slot-change";
+            String reason = !serverHandHasPearl
+                    ? "pearl-not-in-server-hand"
+                    : !eventHandHasPearl
+                    ? "event-hand-item-mismatch"
+                    : "offhand-use-disabled";
             String details = "&7hand=&e" + hand.name()
                     + " &7serverHandPearl=&c" + serverHandHasPearl
                     + " &7eventHandPearl=&c" + eventHandHasPearl
                     + " &7slot=&f" + selectedSlot
-                    + " &7heldMs=&e" + String.format(java.util.Locale.ROOT, "%.1f", heldForNanos / 1_000_000.0)
                     + " &7reason=&c" + reason;
             int violations = alerts.recordViolation(player, checkName, details);
 
@@ -446,10 +423,14 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
                         + " hand=" + hand
                         + " serverHandPearl=" + serverHandHasPearl
                         + " eventHandPearl=" + eventHandHasPearl
-                        + " slot=" + selectedSlot
-                        + " heldNanos=" + heldForNanos
-                        + " packetSwap=" + recentPacketSwap);
+                        + " slot=" + selectedSlot);
             }
+            return;
+        }
+
+        // If another interaction handler explicitly denied item use, don't
+        // issue a launch token for a projectile that should not be spawned.
+        if (event.useItemInHand() == Event.Result.DENY) {
             return;
         }
 

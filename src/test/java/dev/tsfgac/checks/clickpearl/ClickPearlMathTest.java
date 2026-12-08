@@ -63,38 +63,39 @@ class ClickPearlMathTest {
     @Test
     void useIsDeniedWhenPearlOnlyExistsInInventoryAndNotInActualHand() {
         assertFalse(ClickPearlMath.isAllowedHandUse(
-                true, false, false, true, false, true
+                true, false, false, true
         ));
     }
 
     @Test
     void useIsDeniedWhenServerHandAndEventItemDisagree() {
         assertFalse(ClickPearlMath.isAllowedHandUse(
-                false, true, false, true, false, true
+                false, true, false, true
         ));
     }
 
     @Test
     void mainHandPearlIsAllowedWhenSelectedSlotIsStable() {
         assertTrue(ClickPearlMath.isAllowedHandUse(
-                true, true, false, true, false, true
-        ));
-    }
-
-    @Test
-    void mainHandPearlIsDeniedAfterInventorySwap() {
-        assertFalse(ClickPearlMath.isAllowedHandUse(
-                true, true, false, true, true, true
+                true, true, false, true
         ));
     }
 
     @Test
     void offhandPearlIsAllowedOnlyWhenOffhandUseIsEnabled() {
         assertTrue(ClickPearlMath.isAllowedHandUse(
-                true, true, true, true, false, false
+                true, true, true, true
         ));
         assertFalse(ClickPearlMath.isAllowedHandUse(
-                true, true, true, false, false, false
+                true, true, true, false
+        ));
+    }
+
+
+    @Test
+    void legitimateMainHandPearlIsAllowedImmediatelyAfterSlotSwitch() {
+        assertTrue(ClickPearlMath.isAllowedHandUse(
+                true, true, false, true
         ));
     }
 

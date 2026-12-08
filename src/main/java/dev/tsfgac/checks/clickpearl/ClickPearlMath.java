@@ -13,25 +13,20 @@ public final class ClickPearlMath {
     }
 
     /**
-     * A pearl use is valid only when both the event item and the authoritative
-     * server-side item stack agree that the requested hand holds an ender pearl.
-     * Main-hand use additionally requires a stable slot and no recent pearl swap.
+     * A pearl use is valid when the event stack and authoritative server-side
+     * stack both confirm an ender pearl in the hand being used. No artificial
+     * slot-switch delay is imposed on legitimate players.
      */
     public static boolean isAllowedHandUse(
             boolean eventHandHasPearl,
             boolean serverHandHasPearl,
             boolean offhand,
-            boolean allowOffhand,
-            boolean recentPearlInventoryAction,
-            boolean selectedSlotStable
+            boolean allowOffhand
     ) {
         if (!eventHandHasPearl || !serverHandHasPearl) {
             return false;
         }
-        if (offhand) {
-            return allowOffhand;
-        }
-        return !recentPearlInventoryAction && selectedSlotStable;
+        return !offhand || allowOffhand;
     }
 
     /**

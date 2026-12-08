@@ -334,13 +334,8 @@ checks:
   click-pearl:
     enabled: true
     check-name: "ClickPearl"
-    # Block main-hand pearl throws immediately after a temporary hotbar/inventory swap.
-    # A stable selected slot is allowed; offhand pearl use is allowed by default.
-    minimum-held-time-ms: 100
-    # Block pearl use shortly after a player-inventory click (including packet-only inventory swaps).
-    inventory-click-window-ms: 500
-    # Also catches quick slot -> pearl -> previous-slot packet sequences.
-    rapid-slot-swap-window-ms: 250
+    # A pearl is accepted whenever the server confirms it is in the hand being used.
+    # No artificial delay is applied after a legitimate hotbar selection.
     allow-offhand: true
     debug:
       enabled: false
