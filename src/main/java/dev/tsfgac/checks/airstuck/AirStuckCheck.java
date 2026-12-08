@@ -3,6 +3,7 @@ package dev.tsfgac.checks.airstuck;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerInput;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.GameMode;
@@ -63,6 +64,8 @@ public final class AirStuckCheck implements PacketCheck {
     private final int groundHeartbeatRequiredTicks;
     private final int groundMinimumClientTicksWithoutPosition;
     private final long groundMaximumClientTickEndGapNanos;
+    private final int groundInputRequiredTicks;
+    private final int groundMinimumInputTicksWithoutPosition;
 
     private final boolean ignoreCreative;
     private final boolean ignoreSpectator;
@@ -83,6 +86,8 @@ public final class AirStuckCheck implements PacketCheck {
 
     private final Map<UUID, PlayerState> players = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<MovementPacketSample> packetSamples =
+            new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<MovementInputSample> inputSamples =
             new ConcurrentLinkedQueue<>();
 
     private BukkitTask samplingTask;
@@ -140,6 +145,10 @@ public final class AirStuckCheck implements PacketCheck {
         this.groundMaximumClientTickEndGapNanos = Math.max(
                 100L, ground == null ? 250L : ground.getLong("maximum-client-tick-end-gap-ms", 250L)
         ) * 1_000_000L;
+        this.groundInputRequiredTicks = Math.max(2, integer(ground, "required-input-mismatch-ticks", 4));
+        this.groundMinimumInputTicksWithoutPosition = Math.max(
+                3, integer(ground, "minimum-input-ticks-without-position", 8)
+        );
 
         ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
         this.ignoreCreative = bool(exemptions, "creative", true);
@@ -177,6 +186,21 @@ public final class AirStuckCheck implements PacketCheck {
         long receivedAtNanos = System.nanoTime();
         if (event.getPacketType() == PacketType.Play.Client.CLIENT_TICK_END) {
             packetSamples.offer(MovementPacketSample.clientTickEnd(playerId, receivedAtNanos));
+            return;
+        }
+
+        if (event.getPacketType() == PacketType.Play.Client.PLAYER_INPUT) {
+            WrapperPlayClientPlayerInput input = new WrapperPlayClientPlayerInput(event);
+            inputSamples.offer(new MovementInputSample(
+                    playerId,
+                    input.isForward(),
+                    input.isBackward(),
+                    input.isLeft(),
+                    input.isRight(),
+                    input.isJump(),
+                    input.isShift(),
+                    receivedAtNanos
+            ));
             return;
         }
 
@@ -235,6 +259,7 @@ public final class AirStuckCheck implements PacketCheck {
         }
         players.clear();
         packetSamples.clear();
+        inputSamples.clear();
     }
 
     public void grantVelocityGrace(Player player) {
@@ -268,6 +293,7 @@ public final class AirStuckCheck implements PacketCheck {
         );
         state.graceTicks = Math.max(state.graceTicks, ticks);
         state.groundTracker.reset();
+        state.inputMismatchTrackerReset();
         state.packetPositionInitialized = false;
         state.pendingPacketSamples = 0;
         state.pendingPacketDeltaX = 0.0;
@@ -286,6 +312,7 @@ public final class AirStuckCheck implements PacketCheck {
             );
         }
 
+        drainInputSamples();
         drainPacketSamples();
 
         for (Player player : plugin.getServer().getOnlinePlayers()) {
@@ -425,6 +452,32 @@ public final class AirStuckCheck implements PacketCheck {
             state.lastPacketCount = 0;
             state.pendingClientGroundPackets = 0;
             state.pendingClientAirbornePackets = 0;
+        }
+    }
+
+    private void drainInputSamples() {
+        MovementInputSample sample;
+        while ((sample = inputSamples.poll()) != null) {
+            PlayerState state = players.get(sample.playerId());
+            if (state == null) {
+                continue;
+            }
+
+            boolean hadDirectionalInput = state.hasDirectionalInput();
+            state.inputForward = sample.forward();
+            state.inputBackward = sample.backward();
+            state.inputLeft = sample.left();
+            state.inputRight = sample.right();
+            state.inputJump = sample.jump();
+            state.inputShift = sample.shift();
+
+            boolean hasDirectionalInput = state.hasDirectionalInput();
+            if (!hasDirectionalInput || sample.jump()) {
+                state.inputStartTick = Long.MIN_VALUE;
+                state.groundTracker.resetInputEvidence();
+            } else if (!hadDirectionalInput) {
+                state.inputStartTick = serverTick;
+            }
         }
     }
 
@@ -663,9 +716,8 @@ public final class AirStuckCheck implements PacketCheck {
                 tick
         );
 
-        // Second evidence source: CLIENT_TICK_END continues to arrive, proving
-        // the client is actively ticking, but its normal position heartbeat is
-        // missing for substantially longer than vanilla's 20-tick reminder.
+        // CLIENT_TICK_END proves that the client is still ticking. Vanilla
+        // sends a position heartbeat at least every 20 ticks while idle.
         boolean clientTickStreamActive = state.lastClientTickEndNanos > 0L
                 && System.nanoTime() - state.lastClientTickEndNanos
                 <= groundMaximumClientTickEndGapNanos;
@@ -678,6 +730,50 @@ public final class AirStuckCheck implements PacketCheck {
                     positionHeartbeatMissing,
                     verticallyStable,
                     tick
+            );
+        }
+
+        // Some AirStuck variants only suppress movement while a key is held.
+        // PLAYER_INPUT is sent when the key state changes, so retain that state
+        // and compare it with real position updates on a clear server-side path.
+        double horizontalDelta = Math.hypot(
+                player.getX() - state.lastX,
+                player.getZ() - state.lastZ
+        );
+        boolean horizontalStable = horizontalDelta <= 0.001;
+        boolean directionalInput = state.hasDirectionalInput()
+                && !state.inputJump
+                && state.inputStartTick != Long.MIN_VALUE
+                && tick - state.inputStartTick >= 2L;
+        boolean clearMovementPath = directionalInput && hasClearGroundMovementPath(player, state);
+        boolean inputSuppressionCandidate = clientTickStreamActive
+                && state.clientTicksSincePositionPacket >= groundMinimumInputTicksWithoutPosition
+                && directionalInput
+                && horizontalStable
+                && verticallyStable
+                && clearMovementPath;
+
+        if (!violation) {
+            violation = state.groundTracker.observeSuppressedMovementInput(
+                    true,
+                    inputSuppressionCandidate,
+                    tick
+            );
+        }
+
+        if (debug && tick - state.lastGroundDebugTick >= 60L) {
+            state.lastGroundDebugTick = tick;
+            plugin.getLogger().info(
+                    "[CWguard debug] " + player.getName()
+                            + " check=" + checkName + " (Ground probe)"
+                            + " tickStreamActive=" + clientTickStreamActive
+                            + " clientTicksWithoutPosition=" + state.clientTicksSincePositionPacket
+                            + " packetCount=" + state.lastPacketCount
+                            + " clientOnGround=" + state.lastPacketOnGround
+                            + " input=(" + state.inputForward + "," + state.inputBackward
+                            + "," + state.inputLeft + "," + state.inputRight + ")"
+                            + " clearPath=" + clearMovementPath
+                            + " horizontalDelta=" + horizontalDelta
             );
         }
 
@@ -701,6 +797,81 @@ public final class AirStuckCheck implements PacketCheck {
     private void resetClientPositionHeartbeat(PlayerState state) {
         state.clientTicksSincePositionPacket = 0;
         state.lastClientTickEndNanos = 0L;
+        state.inputStartTick = Long.MIN_VALUE;
+        state.groundTracker.resetInputEvidence();
+    }
+
+    private boolean hasClearGroundMovementPath(Player player, PlayerState state) {
+        double forward = (state.inputForward ? 1.0 : 0.0)
+                - (state.inputBackward ? 1.0 : 0.0);
+        double strafe = (state.inputRight ? 1.0 : 0.0)
+                - (state.inputLeft ? 1.0 : 0.0);
+        if (forward == 0.0 && strafe == 0.0) {
+            return false;
+        }
+
+        double yaw = Math.toRadians(player.getLocation().getYaw());
+        double forwardX = -Math.sin(yaw);
+        double forwardZ = Math.cos(yaw);
+        double rightX = -forwardZ;
+        double rightZ = forwardX;
+
+        double dx = forward * forwardX + strafe * rightX;
+        double dz = forward * forwardZ + strafe * rightZ;
+        double length = Math.hypot(dx, dz);
+        if (length < 1.0E-6) {
+            return false;
+        }
+
+        dx = dx / length * 0.25;
+        dz = dz / length * 0.25;
+
+        BoundingBox box = player.getBoundingBox();
+        BoundingBox probe = new BoundingBox(
+                box.getMinX() + dx,
+                box.getMinY(),
+                box.getMinZ() + dz,
+                box.getMaxX() + dx,
+                box.getMaxY(),
+                box.getMaxZ() + dz
+        );
+
+        World world = player.getWorld();
+        int minX = floor(probe.getMinX() + 1.0E-5);
+        int maxX = floor(probe.getMaxX() - 1.0E-5);
+        int minY = floor(probe.getMinY() + 1.0E-5);
+        int maxY = floor(probe.getMaxY() - 1.0E-5);
+        int minZ = floor(probe.getMinZ() + 1.0E-5);
+        int maxZ = floor(probe.getMaxZ() - 1.0E-5);
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (y < world.getMinHeight() || y >= world.getMaxHeight()
+                            || !world.isChunkLoaded(x >> 4, z >> 4)) {
+                        return false;
+                    }
+
+                    Block block = world.getBlockAt(x, y, z);
+                    for (BoundingBox local : block.getCollisionShape().getBoundingBoxes()) {
+                        BoundingBox collision = new BoundingBox(
+                                x + local.getMinX(),
+                                y + local.getMinY(),
+                                z + local.getMinZ(),
+                                x + local.getMaxX(),
+                                y + local.getMaxY(),
+                                z + local.getMaxZ()
+                        );
+                        if (collision.overlaps(probe)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Nearby entities can legitimately block a player's movement.
+        return player.getNearbyEntities(0.8, 1.8, 0.8).isEmpty();
     }
 
     private void resetMovementState(Player player, PlayerState state) {
@@ -735,7 +906,8 @@ public final class AirStuckCheck implements PacketCheck {
                 groundRequiredTicks,
                 groundRepeatIntervalTicks,
                 groundMaximumEvidenceGapTicks,
-                groundHeartbeatRequiredTicks
+                groundHeartbeatRequiredTicks,
+                groundInputRequiredTicks
         );
     }
 
@@ -761,6 +933,17 @@ public final class AirStuckCheck implements PacketCheck {
         UNSUPPORTED,
         UNKNOWN
     }
+
+    private record MovementInputSample(
+            UUID playerId,
+            boolean forward,
+            boolean backward,
+            boolean left,
+            boolean right,
+            boolean jump,
+            boolean shift,
+            long receivedAtNanos
+    ) {}
 
     private record MovementPacketSample(
             UUID playerId,
@@ -807,6 +990,28 @@ public final class AirStuckCheck implements PacketCheck {
         private int pendingClientAirbornePackets;
         private int clientTicksSincePositionPacket;
         private long lastClientTickEndNanos;
+        private boolean inputForward;
+        private boolean inputBackward;
+        private boolean inputLeft;
+        private boolean inputRight;
+        private boolean inputJump;
+        private boolean inputShift;
+        private long inputStartTick = Long.MIN_VALUE;
+        private long lastGroundDebugTick;
+
+        private boolean hasDirectionalInput() {
+            return inputForward || inputBackward || inputLeft || inputRight;
+        }
+
+        private void inputMismatchTrackerReset() {
+            inputStartTick = Long.MIN_VALUE;
+            inputForward = false;
+            inputBackward = false;
+            inputLeft = false;
+            inputRight = false;
+            inputJump = false;
+            inputShift = false;
+        }
 
         private PlayerState(
                 Player player,

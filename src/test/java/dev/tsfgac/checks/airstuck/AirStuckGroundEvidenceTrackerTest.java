@@ -150,6 +150,52 @@ class AirStuckGroundEvidenceTrackerTest {
     }
 
     @Test
+    void directionalInputWithoutPositionUpdatesFlagsOnClearPath() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4, 3);
+
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 1));
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 2));
+        assertTrue(tracker.observeSuppressedMovementInput(true, true, 3));
+    }
+
+    @Test
+    void blockedPathOrReleasedInputResetsSuppressionEvidence() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4, 3);
+
+        tracker.observeSuppressedMovementInput(true, true, 1);
+        tracker.observeSuppressedMovementInput(true, true, 2);
+
+        assertFalse(tracker.observeSuppressedMovementInput(true, false, 3));
+        assertEquals(0, tracker.getInputMismatchTicks());
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 4));
+        assertFalse(tracker.observeSuppressedMovementInput(false, true, 5));
+        assertEquals(0, tracker.getInputMismatchTicks());
+    }
+
+    @Test
+    void duplicateInputSamplesInOneServerTickCountOnlyOnce() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4, 2);
+
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 1));
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 1));
+        assertEquals(1, tracker.getInputMismatchTicks());
+    }
+
+    @Test
+    void repeatedInputMismatchAlertsAreRateLimited() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 3, 40, 4, 2);
+
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 1));
+        assertTrue(tracker.observeSuppressedMovementInput(true, true, 2));
+        assertFalse(tracker.observeSuppressedMovementInput(true, true, 3));
+        assertTrue(tracker.observeSuppressedMovementInput(true, true, 5));
+    }
+
+    @Test
     void repeatedAlertsAreRateLimited() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 

@@ -101,6 +101,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 groundConfig.set("maximum-client-tick-end-gap-ms", 250);
                 groundConfigChanged = true;
             }
+            if (!groundConfig.contains("required-input-mismatch-ticks")) {
+                groundConfig.set("required-input-mismatch-ticks", 4);
+                groundConfigChanged = true;
+            }
+            if (!groundConfig.contains("minimum-input-ticks-without-position")) {
+                groundConfig.set("minimum-input-ticks-without-position", 8);
+                groundConfigChanged = true;
+            }
             if (!groundConfig.contains("maximum-vertical-delta")) {
                 groundConfig.set("maximum-vertical-delta", 0.01);
                 groundConfigChanged = true;

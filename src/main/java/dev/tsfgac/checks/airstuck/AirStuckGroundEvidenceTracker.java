@@ -15,9 +15,12 @@ public final class AirStuckGroundEvidenceTracker {
     private final int repeatFlagIntervalTicks;
     private final int maximumEvidenceGapTicks;
     private final int requiredHeartbeatTicks;
+    private final int requiredInputMismatchTicks;
 
     private int suspiciousTicks;
     private int heartbeatSuspiciousTicks;
+    private int inputMismatchTicks;
+    private long lastInputMismatchTick = Long.MIN_VALUE;
     private long lastEvidenceTick = Long.MIN_VALUE;
     private long lastHeartbeatEvidenceTick = Long.MIN_VALUE;
     private long lastFlagTick = Long.MIN_VALUE;
@@ -43,6 +46,17 @@ public final class AirStuckGroundEvidenceTracker {
             int maximumEvidenceGapTicks,
             int requiredHeartbeatTicks
     ) {
+        this(requiredSuspiciousTicks, repeatFlagIntervalTicks, maximumEvidenceGapTicks,
+                requiredHeartbeatTicks, 4);
+    }
+
+    public AirStuckGroundEvidenceTracker(
+            int requiredSuspiciousTicks,
+            int repeatFlagIntervalTicks,
+            int maximumEvidenceGapTicks,
+            int requiredHeartbeatTicks,
+            int requiredInputMismatchTicks
+    ) {
         if (requiredSuspiciousTicks < 3) {
             throw new IllegalArgumentException(
                     "requiredSuspiciousTicks must be at least 3"
@@ -63,11 +77,17 @@ public final class AirStuckGroundEvidenceTracker {
                     "requiredHeartbeatTicks must be at least 2"
             );
         }
+        if (requiredInputMismatchTicks < 2) {
+            throw new IllegalArgumentException(
+                    "requiredInputMismatchTicks must be at least 2"
+            );
+        }
 
         this.requiredSuspiciousTicks = requiredSuspiciousTicks;
         this.repeatFlagIntervalTicks = repeatFlagIntervalTicks;
         this.maximumEvidenceGapTicks = maximumEvidenceGapTicks;
         this.requiredHeartbeatTicks = requiredHeartbeatTicks;
+        this.requiredInputMismatchTicks = requiredInputMismatchTicks;
     }
 
     /**
@@ -154,10 +174,49 @@ public final class AirStuckGroundEvidenceTracker {
         return false;
     }
 
+    /**
+     * Tracks a directional key state that remains active while the client keeps
+     * ticking, the server sees a clear movement path, but no position update
+     * reaches the server.
+     */
+    public boolean observeSuppressedMovementInput(
+            boolean serverSupported,
+            boolean contradiction,
+            long serverTick
+    ) {
+        if (!serverSupported || !contradiction) {
+            resetInputEvidence();
+            return false;
+        }
+
+        if (lastInputMismatchTick == serverTick) {
+            return false;
+        }
+
+        inputMismatchTicks++;
+        lastInputMismatchTick = serverTick;
+        if (inputMismatchTicks < requiredInputMismatchTicks) {
+            return false;
+        }
+
+        if (lastFlagTick == Long.MIN_VALUE
+                || serverTick - lastFlagTick >= repeatFlagIntervalTicks) {
+            lastFlagTick = serverTick;
+            return true;
+        }
+        return false;
+    }
+
+    public void resetInputEvidence() {
+        inputMismatchTicks = 0;
+        lastInputMismatchTick = Long.MIN_VALUE;
+    }
+
     public void reset() {
         clearEvidence();
         heartbeatSuspiciousTicks = 0;
         lastHeartbeatEvidenceTick = Long.MIN_VALUE;
+        resetInputEvidence();
         lastFlagTick = Long.MIN_VALUE;
     }
 
@@ -179,5 +238,9 @@ public final class AirStuckGroundEvidenceTracker {
 
     public int getHeartbeatSuspiciousTicks() {
         return heartbeatSuspiciousTicks;
+    }
+
+    public int getInputMismatchTicks() {
+        return inputMismatchTicks;
     }
 }

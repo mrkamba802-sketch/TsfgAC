@@ -54,6 +54,10 @@ checks:
       required-heartbeat-ticks: 4
       minimum-client-ticks-without-position: 30
       maximum-client-tick-end-gap-ms: 250
+      # Detect directional input that reaches the server without corresponding
+      # position updates, but only when the server confirms a clear path.
+      minimum-input-ticks-without-position: 8
+      required-input-mismatch-ticks: 4
       maximum-vertical-delta: 0.01
       maximum-vertical-velocity: 0.03
       repeat-flag-interval-ticks: 60
