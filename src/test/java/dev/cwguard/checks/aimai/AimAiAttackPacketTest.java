@@ -41,4 +41,22 @@ class AimAiAttackPacketTest {
         assertFalse(AimAiCheck.shouldCancelAttackPacket(
                 true, null, 10_000_000_000L));
     }
+
+    @Test
+    void keepsAttackBlockingActiveWhenTheSameDetectionLevelPersists() {
+        assertTrue(AimAiCheck.isDetectionActive(1));
+        assertFalse(AimAiCheck.isNewDetection(1, 1));
+    }
+
+    @Test
+    void keepsAttackBlockingActiveWhenDetectionLevelEscalates() {
+        assertTrue(AimAiCheck.isDetectionActive(2));
+        assertTrue(AimAiCheck.isNewDetection(2, 1));
+    }
+
+    @Test
+    void doesNotBlockWhenThereIsNoConfirmedDetectionLevel() {
+        assertFalse(AimAiCheck.isDetectionActive(0));
+        assertFalse(AimAiCheck.isNewDetection(0, 0));
+    }
 }

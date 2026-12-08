@@ -342,6 +342,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         int level;
         int averageScore;
         boolean newlyDetected;
+        boolean detectionActive;
         boolean shouldAlert;
         synchronized (state) {
             while (!state.scores.isEmpty()
@@ -377,11 +378,12 @@ public final class AimAiCheck implements PacketCheck, Listener {
             state.lastAverageScore = clamp(averageScore, 0, 100);
             state.lastEvidenceCount = evidenceCount;
             state.lastEvaluatedAtMillis = nowMillis;
-            if (level == 0) {
+            detectionActive = isDetectionActive(level);
+            if (!detectionActive) {
                 return false;
             }
 
-            newlyDetected = level > state.lastLevel;
+            newlyDetected = isNewDetection(level, state.lastLevel);
             if (newlyDetected) {
                 state.lastDetectedAtMillis = nowMillis;
             }
@@ -397,7 +399,18 @@ public final class AimAiCheck implements PacketCheck, Listener {
         if (shouldAlert) {
             sendAiAlert(attacker, averageScore);
         }
-        return newlyDetected;
+        // Keep refreshing the packet-level attack lock for every hit while
+        // the rolling evidence window still confirms the player. A detection
+        // level does not need to increase again to remain actionable.
+        return detectionActive;
+    }
+
+    static boolean isDetectionActive(int detectionLevel) {
+        return detectionLevel > 0;
+    }
+
+    static boolean isNewDetection(int currentLevel, int previousLevel) {
+        return currentLevel > previousLevel;
     }
 
     private void sendAiAlert(Player offender, int score) {
