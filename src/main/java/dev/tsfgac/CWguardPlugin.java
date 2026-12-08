@@ -6,6 +6,7 @@ import dev.tsfgac.checks.fakehit.FakeHitCheck;
 import dev.tsfgac.checks.aima.AimACheck;
 import dev.tsfgac.checks.aimb.AimBCheck;
 import dev.tsfgac.checks.aimc.AimCCheck;
+import dev.tsfgac.checks.aimai.AimAiCheck;
 import dev.tsfgac.checks.invhit.InvHitCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
@@ -47,6 +48,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private AimACheck aimACheck;
     private AimBCheck aimBCheck;
     private AimCCheck aimCCheck;
+    private AimAiCheck aimAiCheck;
     private InvHitCheck invHitCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
@@ -534,6 +536,40 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimCCheck = new AimCCheck(this, aimCConfig, alertManager);
         }
 
+        // Aim AI uses its own training data and alert delivery; it does not call AlertManager.
+        ConfigurationSection aimAiConfig = getConfig().getConfigurationSection("aim-ai");
+        boolean aimAiConfigChanged = aimAiConfig == null;
+        if (aimAiConfig == null) {
+            aimAiConfig = getConfig().createSection("aim-ai");
+            aimAiConfig.set("enabled", true);
+        }
+        Object[][] aimAiDefaults = {
+            {"training.cheat-hits", 65},
+            {"training.legit-hits", 80},
+            {"training.maximum-samples-per-class", 2000},
+            {"detection.medium-score", 70},
+            {"detection.high-score", 85},
+            {"detection.medium-evidence", 4},
+            {"detection.high-evidence", 8},
+            {"detection.evidence-window-ms", 10000},
+            {"alerts.enabled", true},
+            {"alerts.cooldown-ms", 5000},
+            {"data-file", "aim-ai/training-data.yml"}
+        };
+        for (Object[] setting : aimAiDefaults) {
+            String key = (String) setting[0];
+            if (!aimAiConfig.contains(key)) {
+                aimAiConfig.set(key, setting[1]);
+                aimAiConfigChanged = true;
+            }
+        }
+        if (aimAiConfigChanged) {
+            saveConfig();
+        }
+        if (aimAiConfig.getBoolean("enabled", true)) {
+            aimAiCheck = new AimAiCheck(this, aimAiConfig);
+        }
+
         // InvHit: server-opened GUIs and the observable window-0 inventory session.
         ConfigurationSection invHitConfig = checksConfig.getConfigurationSection("inv-hit");
         boolean invHitConfigChanged = invHitConfig == null;
@@ -565,7 +601,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
 
         if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null
-                || aimACheck != null || aimBCheck != null || aimCCheck != null
+                || aimACheck != null || aimBCheck != null || aimCCheck != null || aimAiCheck != null
                 || invHitCheck != null || clickPearlCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
@@ -593,6 +629,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (aimCCheck != null) {
                 packetCheckManager.registerCheck(aimCCheck);
                 getLogger().info("Aim-C packet check enabled.");
+            }
+            if (aimAiCheck != null) {
+                packetCheckManager.registerCheck(aimAiCheck);
+                getLogger().info("Aim AI packet sampler enabled (attack-only analysis).");
             }
             if (invHitCheck != null) {
                 packetCheckManager.registerCheck(invHitCheck);
@@ -657,6 +697,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getServer().getPluginManager().registerEvents(aimCCheck, this);
             getLogger().info("Aim-C short-rotation check enabled.");
         }
+        if (aimAiCheck != null) {
+            getServer().getPluginManager().registerEvents(aimAiCheck, this);
+            getLogger().info("Aim AI supervised attack-only check enabled.");
+        }
         if (invHitCheck != null) {
             getServer().getPluginManager().registerEvents(invHitCheck, this);
             getLogger().info("InvHit GUI attack block enabled.");
@@ -667,7 +711,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 && wallHitCheck == null && reachCheck == null && velocityCheck == null
                 && clickPearlCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null
-                && aimCCheck == null && invHitCheck == null) {
+                && aimCCheck == null && aimAiCheck == null && invHitCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -685,6 +729,26 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (!command.getName().equalsIgnoreCase("cwguard")) {
             return false;
         }
+        if (args.length == 1 && args[0].equalsIgnoreCase("alerts")) {
+            if (!(sender instanceof org.bukkit.entity.Player player)) {
+                sender.sendMessage("§cЭта настройка доступна только игроку.");
+                return true;
+            }
+            if (!(player.isOp() || player.hasPermission("cwguard.alerts"))) {
+                player.sendMessage("§cНужно право cwguard.alerts.");
+                return true;
+            }
+            if (aimAiCheck == null) {
+                player.sendMessage("§cAim AI отключён в config.yml.");
+                return true;
+            }
+            boolean enabled = aimAiCheck.toggleAlerts(player);
+            player.sendMessage(enabled
+                    ? "§aОтдельные алерты Aim AI включены."
+                    : "§eОтдельные алерты Aim AI отключены.");
+            return true;
+        }
+
         if (!sender.hasPermission("cwguard.admin")) {
             sender.sendMessage("§cУ тебя нет прав на эту команду.");
             return true;
@@ -700,6 +764,40 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 sender.sendMessage("§aCWguard успешно перезагружен.");
             } else {
                 sender.sendMessage("§cНе удалось включить CWguard после перезагрузки. Проверь консоль.");
+            }
+            return true;
+        }
+
+        if (args.length == 3 && args[0].equalsIgnoreCase("start")
+                && (args[1].equalsIgnoreCase("cheat") || args[1].equalsIgnoreCase("legit"))) {
+            if (aimAiCheck == null) {
+                sender.sendMessage("§cAim AI отключён в config.yml.");
+                return true;
+            }
+            org.bukkit.entity.Player target = getServer().getPlayerExact(args[2]);
+            if (target == null) {
+                sender.sendMessage("§cИгрок §f" + args[2] + " §cне найден или не в сети.");
+                sender.sendMessage("§7Размечается стиль боя указанного игрока; целями его ударов могут быть любые сущности.");
+                return true;
+            }
+            AimAiCheck.TrainingLabel label = args[1].equalsIgnoreCase("cheat")
+                    ? AimAiCheck.TrainingLabel.CHEAT : AimAiCheck.TrainingLabel.LEGIT;
+            if (!aimAiCheck.startTraining(target, label, sender)) {
+                sender.sendMessage("§cДля §f" + target.getName()
+                        + " §cуже идёт обучающая сессия Aim AI.");
+            }
+            return true;
+        }
+
+        if (args.length == 2 && args[0].equalsIgnoreCase("stop")) {
+            org.bukkit.entity.Player target = getServer().getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage("§cИгрок §f" + args[1] + " §cне найден или не в сети.");
+                return true;
+            }
+            if (aimAiCheck == null || !aimAiCheck.stopTraining(target, sender)) {
+                sender.sendMessage("§cУ игрока §f" + target.getName()
+                        + " §cнет активной сессии Aim AI.");
             }
             return true;
         }
@@ -767,6 +865,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             return true;
         }
 
+        sender.sendMessage("§eИспользование: /cwguard start <cheat|legit> <игрок>");
+        sender.sendMessage("§eИли: /cwguard stop <игрок> | /cwguard alerts | /cwguard reload");
         sender.sendMessage("§eИспользование: /cwguard reload");
         sender.sendMessage("§eИли: /cwguard spawn bot <1s|5m|1h>");
         sender.sendMessage("§eИли: /cwguard spawn bot <игрок> [1s|5m|1h]");
@@ -854,6 +954,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (invHitCheck != null) {
             invHitCheck.clear();
         }
+        if (aimAiCheck != null) {
+            aimAiCheck.clear();
+        }
         if (alertManager != null) {
             alertManager.clear();
         }
@@ -873,6 +976,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         aimBCheck = null;
         aimCCheck = null;
         invHitCheck = null;
+        aimAiCheck = null;
         packetCheckManager = null;
         packetEventsHook = null;
     }

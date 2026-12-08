@@ -430,3 +430,22 @@ checks:
     alert-cooldown-ms: 1500
     debug:
       enabled: false
+
+
+# Independent supervised Aim AI. The legacy alerts section above is unchanged.
+aim-ai:
+  enabled: true
+  training:
+    cheat-hits: 65
+    legit-hits: 80
+    maximum-samples-per-class: 2000
+  detection:
+    medium-score: 70
+    high-score: 85
+    medium-evidence: 4
+    high-evidence: 8
+    evidence-window-ms: 10000
+  alerts:
+    enabled: true
+    cooldown-ms: 5000
+  data-file: "aim-ai/training-data.yml"

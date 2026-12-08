@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `InvHit`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -112,6 +112,12 @@ Aim-B checks the recent camera-rotation path only when the player attacks a livi
 ### Aim-C
 
 Aim-C analyses PacketEvents rotation samples captured shortly before melee attacks. Unlike Aim-A SNAP, it does not depend on one large rotation packet; unlike Aim-B, it looks at a short sequence of small corrections. A candidate must show a meaningful initial aim error, repeated small steps, a highly monotonic reduction in angular error, and very small final error. The default requires three qualifying attacks across at least two distinct targets inside an eight-second window. Only the attack that confirms the repeated evidence is cancelled. This is an experimental heuristic and must be calibrated against ordinary players, different mouse sensitivities, latency, and aim-assist test clients.
+
+### Aim AI
+
+Aim AI is an independent supervised classifier and does not use or modify the existing AlertManager. Start data collection with /cwguard start cheat <player> or /cwguard start legit <player>. It collects 65 successful direct melee hits for CHEAT or 80 for LEGIT. The selected player is the attacker being labelled; their hits can land on any Bukkit entity that emits a successful damage event, including players, NPCs represented as entities, mobs, item frames, and other damageable entities. Cancelled hits, zero-damage hits, projectile damage, and non-melee damage are not counted.
+
+Rotation packets are kept only in a short in-memory buffer. Aim AI does not score ordinary camera turns: it extracts features and classifies only on a successful direct melee hit. Training data is saved locally in the plugins/CWguard/aim-ai/training-data.yml file. The initial model is a small k-nearest-neighbours classifier trained from manually labelled examples; the displayed score is the percentage of nearest neighbours labelled CHEAT, not a calibrated probability. Detection stays inactive until both classes meet their minimum sample counts. It only sends independent one-line MEDIUM/HIGH AI alerts; it does not cancel hits, kick, or ban players. /cwguard alerts toggles only the recipient's Aim AI alerts. Operators and players with cwguard.alerts receive them by default; preferences are stored separately under plugins/CWguard/aim-ai/alert-preferences.yml.
 
 ### InvHit
 
