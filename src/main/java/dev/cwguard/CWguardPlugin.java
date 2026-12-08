@@ -918,7 +918,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             org.bukkit.entity.Player target = getServer().getPlayerExact(args[2]);
             if (target == null) {
                 sender.sendMessage("§cИгрок §f" + args[2] + " §cне найден или не в сети.");
-                sender.sendMessage("§7Обучение учитывает только успешные PvP-удары указанного игрока.");
+                sender.sendMessage("§7Указанный игрок должен быть онлайн для сбора PvP-образцов.");
                 return true;
             }
             AimAiCheck.TrainingLabel trainingLabel = args[1].equalsIgnoreCase("cheat")
@@ -1133,6 +1133,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 + "§7, LEGIT §f" + result.trainingLegitSamples());
         sender.sendMessage("§7Тест: CHEAT §f" + result.validationCheatSamples()
                 + "§7, LEGIT §f" + result.validationLegitSamples());
+        sender.sendMessage("§7Метрики считаются по отдельным ударам при указанном пороге; "
+                + "это не вероятность читерства.");
 
         if (!result.available()) {
             sender.sendMessage("§eНезависимая проверка пока недоступна.");
