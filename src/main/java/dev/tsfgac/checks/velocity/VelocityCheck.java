@@ -344,6 +344,14 @@ public final class VelocityCheck implements Listener {
         return Math.max(minimum, Math.min(maximum, value));
     }
 
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static long clamp(long value, long minimum, long maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
     private static double round(double value) {
         return Math.round(value * 1000.0) / 1000.0;
     }
