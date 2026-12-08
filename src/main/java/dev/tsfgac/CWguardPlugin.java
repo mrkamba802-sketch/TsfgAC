@@ -15,7 +15,14 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 public final class CWguardPlugin extends JavaPlugin implements org.bukkit.command.CommandExecutor {
+
+    private static final Pattern BOT_DURATION_PATTERN = Pattern.compile("^(\\d+)([smh])$", Pattern.CASE_INSENSITIVE);
+    private static final long MAX_MANUAL_BOT_DURATION_SECONDS = 7L * 24L * 60L * 60L;
 
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
@@ -116,17 +123,25 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             fakeHitConfig = checksConfig.createSection("fake-hit");
             fakeHitConfig.set("enabled", true);
             fakeHitConfig.set("check-name", "FakeHit");
-            fakeHitConfig.set("minimum-spawn-chance", 0.30);
-            fakeHitConfig.set("maximum-spawn-chance", 0.45);
-            fakeHitConfig.set("lifetime-ticks", 120);
+            fakeHitConfig.set("minimum-spawn-chance", 0.15);
+            fakeHitConfig.set("maximum-spawn-chance", 0.20);
+            fakeHitConfig.set("lifetime-ticks", 100);
             fakeHitConfig.set("maximum-fake-ping-ms", 120);
             fakeHitConfig.set("debug.enabled", false);
         }
 
         if (!fakeHitConfig.contains("lifetime-ticks")
-                || fakeHitConfig.getInt("lifetime-ticks", 120) == 200) {
-            // Migrate the previous 10-second default to the requested 6 seconds.
-            fakeHitConfig.set("lifetime-ticks", 120);
+                || fakeHitConfig.getInt("lifetime-ticks", 100) == 200
+                || fakeHitConfig.getInt("lifetime-ticks", 100) == 120) {
+            // Migrate prior defaults to the new five-second bot lifetime.
+            fakeHitConfig.set("lifetime-ticks", 100);
+            fakeHitConfigChanged = true;
+        }
+        if (Math.abs(fakeHitConfig.getDouble("minimum-spawn-chance", 0.15) - 0.30) < 0.000001
+                && Math.abs(fakeHitConfig.getDouble("maximum-spawn-chance", 0.20) - 0.45) < 0.000001) {
+            // Upgrade the original 30-45% spawn defaults to 15-20%.
+            fakeHitConfig.set("minimum-spawn-chance", 0.15);
+            fakeHitConfig.set("maximum-spawn-chance", 0.20);
             fakeHitConfigChanged = true;
         }
         if (!fakeHitConfig.contains("maximum-fake-ping-ms")) {
@@ -226,23 +241,88 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             sender.sendMessage("§cУ тебя нет прав на эту команду.");
             return true;
         }
-        if (args.length != 1 || !args[0].equalsIgnoreCase("reload")) {
-            sender.sendMessage("§eИспользование: /cwguard reload");
+        if (args.length == 1 && args[0].equalsIgnoreCase("reload")) {
+            sender.sendMessage("§eПерезагружаю конфигурацию и проверки CWguard...");
+            // Disable/enable the plugin through Bukkit so every check, packet
+            // listener and scheduled task is recreated from the refreshed config.
+            getServer().getPluginManager().disablePlugin(this);
+            reloadConfig();
+            getServer().getPluginManager().enablePlugin(this);
+            if (isEnabled()) {
+                sender.sendMessage("§aCWguard успешно перезагружен.");
+            } else {
+                sender.sendMessage("§cНе удалось включить CWguard после перезагрузки. Проверь консоль.");
+            }
             return true;
         }
 
-        sender.sendMessage("§eПерезагружаю конфигурацию и проверки CWguard...");
-        // Disable/enable the plugin through Bukkit so every check, packet
-        // listener and scheduled task is recreated from the refreshed config.
-        getServer().getPluginManager().disablePlugin(this);
-        reloadConfig();
-        getServer().getPluginManager().enablePlugin(this);
-        if (isEnabled()) {
-            sender.sendMessage("§aCWguard успешно перезагружен.");
-        } else {
-            sender.sendMessage("§cНе удалось включить CWguard после перезагрузки. Проверь консоль.");
+        if (args.length == 3
+                && args[0].equalsIgnoreCase("spawn")
+                && args[1].equalsIgnoreCase("bot")) {
+            if (!(sender instanceof org.bukkit.entity.Player player)) {
+                sender.sendMessage("§cЭта команда доступна только игроку.");
+                return true;
+            }
+            if (fakeHitCheck == null) {
+                sender.sendMessage("§cПроверка FakeHit отключена в config.yml.");
+                return true;
+            }
+
+            long durationTicks;
+            try {
+                durationTicks = parseBotDurationTicks(args[2]);
+            } catch (IllegalArgumentException exception) {
+                sender.sendMessage("§eИспользование: /cwguard spawn bot <1s|5m|1h>");
+                sender.sendMessage("§7Допустимое время: от 1 секунды до 7 дней.");
+                return true;
+            }
+
+            if (!fakeHitCheck.spawnManualBot(player, durationTicks)) {
+                sender.sendMessage("§cУ тебя уже есть активный FakeHit-бот.");
+                return true;
+            }
+
+            sender.sendMessage("§aFakeHit-бот создан на §f" + args[2] + "§a.");
+            return true;
         }
+
+        sender.sendMessage("§eИспользование: /cwguard reload");
+        sender.sendMessage("§eИли: /cwguard spawn bot <1s|5m|1h>");
         return true;
+    }
+
+    private long parseBotDurationTicks(String input) {
+        Matcher matcher = BOT_DURATION_PATTERN.matcher(input.toLowerCase(Locale.ROOT));
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException("Invalid duration format.");
+        }
+
+        final long amount;
+        try {
+            amount = Long.parseLong(matcher.group(1));
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException("Duration is out of range.", exception);
+        }
+        if (amount < 1L) {
+            throw new IllegalArgumentException("Duration must be positive.");
+        }
+
+        long secondsPerUnit = switch (matcher.group(2).charAt(0)) {
+            case 's' -> 1L;
+            case 'm' -> 60L;
+            case 'h' -> 60L * 60L;
+            default -> throw new IllegalArgumentException("Unsupported duration unit.");
+        };
+
+        try {
+            long seconds = Math.multiplyExact(amount, secondsPerUnit);
+            if (seconds > MAX_MANUAL_BOT_DURATION_SECONDS) {
+                throw new IllegalArgumentException("Duration exceeds seven days.");
+            }
+            return Math.multiplyExact(seconds, 20L);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Duration is out of range.", exception);
+        }
     }
 
     @Override

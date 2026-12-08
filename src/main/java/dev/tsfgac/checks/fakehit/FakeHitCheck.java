@@ -7,18 +7,18 @@ import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
-import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.protocol.player.TextureProperty;
 import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityRelativeMoveAndRotation;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityRelativeMoveAndRotation;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.Location;
@@ -31,10 +31,7 @@ import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
-import org.bukkit.util.Vector;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -43,34 +40,29 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Packet-only decoy-player check.
+ * Packet-only FakeHit decoy.
  *
- * Targetable player decoys are sent only to the attacker and never added to
- * the server world. They intentionally remain render-visible: clients and
- * combat modules commonly filter entities carrying the invisible flag.
- * A hit on one of the decoy entity IDs is cancelled and flagged.
- *
- * A client melee attack packet can trigger a decoy trio with a configurable
- * random chance, including when a region/plugin cancels the later damage event.
+ * One visible client-side player follows the suspected player. It is never
+ * created in the server world and therefore cannot collide with real players
+ * or entities. Attacks against its private entity ID are cancelled and routed
+ * through the existing AlertManager.
  */
 public final class FakeHitCheck implements PacketCheck, Listener {
 
     private static final int MIN_FAKE_ENTITY_ID = 100_000;
     private static final int MAX_FAKE_ENTITY_ID_EXCLUSIVE = 900_001;
-    private static final int DEFAULT_DECOY_LIFETIME_TICKS = 20 * 6;
+    private static final int DEFAULT_LIFETIME_TICKS = 20 * 5;
     private static final int DEFAULT_MAX_FAKE_PING_MS = 120;
-    // Keep the base model visible, while showing only selected outer skin layers.
-    private static final byte PARTIAL_SKIN_LAYERS = 0x2A;
-    // A small angular threshold avoids excessive packet churn while keeping
-    // all three decoys safely in the rear half-plane during gradual turns.
-    private static final double DECOY_HEADING_CHANGE_DOT =
-            Math.cos(Math.toRadians(2.0));
-    private static final double MAX_RELATIVE_MOVE_DISTANCE = 2.0;
 
-    // Keep every decoy close enough to remain inside common melee reach.
-    private static final double DECOY_BACKWARD_DISTANCE = 1.35;
-    private static final double DECOY_SIDE_DISTANCE = 1.35;
-    private static final long DECOY_MOVEMENT_PERIOD_TICKS = 1L;
+    // Enable all player skin layers. Entity flags are not modified, so the bot
+    // remains an ordinary visible client-side player.
+    private static final byte FULL_SKIN_LAYERS = 0x7F;
+
+    private static final double FOLLOW_DISTANCE = 1.65;
+    private static final double FLY_HEIGHT = 0.35;
+    private static final double MAX_RELATIVE_MOVE_DISTANCE = 2.0;
+    private static final double MAX_FOLLOW_TURN_RADIANS = Math.toRadians(18.0);
+    private static final long MOVEMENT_PERIOD_TICKS = 1L;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -81,9 +73,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     private final int maximumFakePingMs;
     private final boolean debug;
 
-    private final ConcurrentHashMap<UUID, ActiveDecoys> activeDecoys =
+    private final ConcurrentHashMap<UUID, ActiveBot> activeBots =
             new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Integer, BotReference> decoysByEntityId =
+    private final ConcurrentHashMap<Integer, BotReference> botsByEntityId =
             new ConcurrentHashMap<>();
     private final Set<UUID> pendingSpawnIds = ConcurrentHashMap.newKeySet();
 
@@ -97,15 +89,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         this.checkName = config.getString("check-name", "FakeHit");
 
         this.minimumSpawnChance = bounded(
-                config, "minimum-spawn-chance", 0.30, 0.30, 0.45
+                config, "minimum-spawn-chance", 0.15, 0.15, 0.20
         );
         this.maximumSpawnChance = bounded(
-                config, "maximum-spawn-chance", 0.45,
-                this.minimumSpawnChance, 0.45
+                config, "maximum-spawn-chance", 0.20,
+                this.minimumSpawnChance, 0.20
         );
         this.lifetimeTicks = Math.max(
                 1, Math.min(1200, config.getInt(
-                        "lifetime-ticks", DEFAULT_DECOY_LIFETIME_TICKS
+                        "lifetime-ticks", DEFAULT_LIFETIME_TICKS
                 ))
         );
         this.maximumFakePingMs = Math.max(
@@ -113,14 +105,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         "maximum-fake-ping-ms", DEFAULT_MAX_FAKE_PING_MS
                 ))
         );
+
         org.bukkit.configuration.ConfigurationSection debugSection =
                 config.getConfigurationSection("debug");
-        this.debug = debugSection != null && debugSection.getBoolean("enabled", false);
+        this.debug = debugSection != null
+                && debugSection.getBoolean("enabled", false);
     }
 
     /**
      * PacketEvents invokes this method on its packet-processing thread.
-     * Only immutable packet data and concurrent maps are accessed here.
      * Bukkit player/world operations are deferred to the server thread.
      */
     @Override
@@ -131,7 +124,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
 
         WrapperPlayClientInteractEntity packet =
                 new WrapperPlayClientInteractEntity(event);
-
         if (packet.getAction()
                 != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
             return;
@@ -140,152 +132,139 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         UUID attackerId = event.getUser().getUUID();
         int attackedEntityId = packet.getEntityId();
 
-        BotReference reference = decoysByEntityId.get(attackedEntityId);
+        BotReference reference = botsByEntityId.get(attackedEntityId);
         if (reference != null && reference.ownerId().equals(attackerId)) {
-            // Do not let the fake entity ID reach the server's real entity
-            // attack handler. Cancel it immediately on the packet thread.
+            // Do not allow the fake entity ID to reach a real damage handler.
             event.setCancelled(true);
-
-            if (reference.pair().hitDetected.compareAndSet(false, true)) {
-                plugin.getServer().getScheduler().runTask(plugin,
-                        () -> handleDecoyHit(attackerId, reference));
+            if (reference.activeBot().hitDetected.compareAndSet(false, true)) {
+                plugin.getServer().getScheduler().runTask(
+                        plugin, () -> handleBotHit(attackerId, reference)
+                );
             }
             return;
         }
 
-        // Spawn bait from the actual client attack packet rather than Bukkit
-        // damage events. This still works in protected regions where damage
-        // events may be cancelled before they reach MONITOR listeners.
-        if (activeDecoys.containsKey(attackerId) || !pendingSpawnIds.add(attackerId)) {
+        // The random chance is rolled on real melee packets. Only one bot can
+        // exist for a player at a time.
+        if (activeBots.containsKey(attackerId)
+                || !pendingSpawnIds.add(attackerId)) {
             return;
         }
 
         plugin.getServer().getScheduler().runTask(plugin, () -> {
             pendingSpawnIds.remove(attackerId);
+
             Player attacker = plugin.getServer().getPlayer(attackerId);
             if (attacker == null || !attacker.isOnline()
-                    || activeDecoys.containsKey(attackerId)) {
+                    || activeBots.containsKey(attackerId)) {
                 return;
             }
 
-            double selectedChance = ThreadLocalRandom.current().nextDouble(
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            double selectedChance = random.nextDouble(
                     minimumSpawnChance, Math.nextUp(maximumSpawnChance)
             );
-            if (ThreadLocalRandom.current().nextDouble() < selectedChance) {
-                spawnDecoyPair(attacker);
+            if (random.nextDouble() < selectedChance) {
+                spawnBot(attacker, lifetimeTicks, "automatic");
             }
         });
     }
 
-    private void spawnDecoyPair(Player player) {
+    /**
+     * Spawns a bot for a manual command. The caller supplies its lifetime
+     * in server ticks. Returns false if this player already has an active bot.
+     */
+    public boolean spawnManualBot(Player player, long durationTicks) {
+        if (player == null || !player.isOnline() || durationTicks < 1L) {
+            return false;
+        }
+        return spawnBot(player, durationTicks, "manual");
+    }
+
+    private boolean spawnBot(Player player, long durationTicks, String source) {
         UUID ownerId = player.getUniqueId();
-        if (activeDecoys.containsKey(ownerId) || !player.isOnline()) {
-            return;
+        if (activeBots.containsKey(ownerId) || !player.isOnline()) {
+            return false;
         }
 
-        Set<Integer> reservedIds = new HashSet<>();
-        FakeBot behindBot = createFakeBot(
-                reservedIds, DECOY_BACKWARD_DISTANCE, 0.0
-        );
-        FakeBot leftBot = createFakeBot(
-                reservedIds, 0.95, -0.95
-        );
-        FakeBot rightBot = createFakeBot(
-                reservedIds, 0.95, 0.95
+        FakeBot bot = createFakeBot();
+        Location initialLocation = player.getLocation();
+        ActiveBot activeBot = new ActiveBot(
+                bot,
+                initialLocation.getX(),
+                initialLocation.getY() + FLY_HEIGHT,
+                initialLocation.getZ(),
+                initialLocation.getYaw()
         );
 
-        // The formation is always placed opposite the viewer's horizontal
-        // camera direction, including when the player is standing still.
-        Vector initialBackward = initialBackwardDirection(player);
-        ActiveDecoys pair = new ActiveDecoys(
-                List.of(behindBot, leftBot, rightBot),
-                initialBackward.getX(),
-                initialBackward.getZ(),
-                player.getLocation().getYaw()
-        );
-        if (activeDecoys.putIfAbsent(ownerId, pair) != null) {
-            return;
+        if (activeBots.putIfAbsent(ownerId, activeBot) != null) {
+            return false;
         }
 
-        BotReference behindReference = new BotReference(ownerId, behindBot, pair);
-        BotReference leftReference = new BotReference(ownerId, leftBot, pair);
-        BotReference rightReference = new BotReference(ownerId, rightBot, pair);
-        decoysByEntityId.put(behindBot.entityId(), behindReference);
-        decoysByEntityId.put(leftBot.entityId(), leftReference);
-        decoysByEntityId.put(rightBot.entityId(), rightReference);
+        BotReference reference = new BotReference(ownerId, bot, activeBot);
+        botsByEntityId.put(bot.entityId(), reference);
 
         try {
-            for (FakeBot bot : pair.bots) {
-                sendFakePlayer(player, bot, pair);
-                plugin.getServer().getScheduler().runTaskLater(
-                        plugin,
-                        () -> resendPartialSkinMetadata(ownerId, pair, bot),
-                        2L
-                );
-            }
+            sendFakePlayer(player, bot, activeBot);
 
-            // Recompute the behind-player formation every server tick.
-            pair.movementTask = plugin.getServer().getScheduler().runTaskTimer(
+            plugin.getServer().getScheduler().runTaskLater(
                     plugin,
-                    () -> updateDecoyPositions(ownerId, pair),
-                    1L,
-                    DECOY_MOVEMENT_PERIOD_TICKS
+                    () -> resendSkinMetadata(ownerId, activeBot),
+                    2L
             );
 
-            // Six seconds at the normal 20 server ticks per second.
-            // Decoy latency is randomized separately and never extends lifetime.
-            pair.removalTask = plugin.getServer().getScheduler().runTaskLater(
+            activeBot.movementTask = plugin.getServer().getScheduler().runTaskTimer(
                     plugin,
-                    () -> removeDecoys(ownerId, pair, true),
-                    lifetimeTicks
+                    () -> updateBotPosition(ownerId, activeBot),
+                    1L,
+                    MOVEMENT_PERIOD_TICKS
+            );
+
+            activeBot.removalTask = plugin.getServer().getScheduler().runTaskLater(
+                    plugin,
+                    () -> removeBot(ownerId, activeBot, true),
+                    durationTicks
             );
 
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName
-                        + " spawned=3"
-                        + " ping1=" + pair.bots.get(0).pingMs()
-                        + " ping2=" + pair.bots.get(1).pingMs()
-                        + " ping3=" + pair.bots.get(2).pingMs()
-                        + " entityIds=" + behindBot.entityId() + ","
-                        + leftBot.entityId() + "," + rightBot.entityId()
-                        + " lifetimeTicks=" + lifetimeTicks);
+                        + " spawned=1"
+                        + " source=" + source
+                        + " entityId=" + bot.entityId()
+                        + " lifetimeTicks=" + durationTicks);
             }
+            return true;
         } catch (RuntimeException exception) {
-            plugin.getLogger().warning("Could not spawn FakeHit decoys for "
+            plugin.getLogger().warning("Could not spawn FakeHit bot for "
                     + player.getName() + ": " + exception.getMessage());
-            removeDecoys(ownerId, pair, false);
+            removeBot(ownerId, activeBot, false);
+            return false;
         }
     }
 
-    private FakeBot createFakeBot(
-            Set<Integer> reservedIds,
-            double backwardOffset,
-            double sideOffset
-    ) {
+    private FakeBot createFakeBot() {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         int entityId;
         do {
             entityId = random.nextInt(
                     MIN_FAKE_ENTITY_ID, MAX_FAKE_ENTITY_ID_EXCLUSIVE
             );
-        } while (decoysByEntityId.containsKey(entityId)
-                || !reservedIds.add(entityId));
+        } while (botsByEntityId.containsKey(entityId));
 
-        UUID profileId = UUID.randomUUID();
-        String profileName = "Player" + random.nextInt(100_000, 1_000_000);
-        int pingMs = random.nextInt(1, maximumFakePingMs + 1);
         return new FakeBot(
                 entityId,
-                profileId,
-                profileName,
-                pingMs,
-                backwardOffset,
-                sideOffset
+                UUID.randomUUID(),
+                "Player" + random.nextInt(100_000, 1_000_000),
+                random.nextInt(1, maximumFakePingMs + 1)
         );
     }
 
-    private void sendFakePlayer(Player viewer, FakeBot bot, ActiveDecoys pair) {
+    private void sendFakePlayer(
+            Player viewer,
+            FakeBot bot,
+            ActiveBot activeBot
+    ) {
         List<TextureProperty> skinProperties = List.of();
         User viewerUser = PacketEvents.getAPI().getPlayerManager().getUser(viewer);
         if (viewerUser != null && viewerUser.getProfile() != null
@@ -298,7 +277,6 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         UserProfile profile = new UserProfile(
                 bot.profileId(), bot.profileName(), skinProperties
         );
-
         WrapperPlayServerPlayerInfoUpdate.PlayerInfo playerInfo =
                 new WrapperPlayServerPlayerInfoUpdate.PlayerInfo(
                         profile,
@@ -311,22 +289,27 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                         true
                 );
 
-        // Follow PacketEvents' own NPC sequence: ADD_PLAYER is sent first,
-        // followed by distinct updates, then the actual player entity spawn.
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER, playerInfo);
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_GAME_MODE, playerInfo);
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED, playerInfo);
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LATENCY, playerInfo);
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LIST_ORDER, playerInfo);
-        sendPlayerInfoUpdate(viewer,
-                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_HAT, playerInfo);
+        // Follow PacketEvents' NPC sequence: add profile before spawning entity.
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER, playerInfo
+        );
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_GAME_MODE, playerInfo
+        );
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED, playerInfo
+        );
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LATENCY, playerInfo
+        );
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LIST_ORDER, playerInfo
+        );
+        sendPlayerInfoUpdate(
+                viewer, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_HAT, playerInfo
+        );
 
-        Location location = getDecoyLocation(viewer.getLocation(), bot, pair);
+        Location location = getBotLocation(viewer.getLocation(), activeBot);
         bot.x = location.getX();
         bot.y = location.getY();
         bot.z = location.getZ();
@@ -346,12 +329,10 @@ public final class FakeHitCheck implements PacketCheck, Listener {
                 )
         );
 
-        // In 1.20.2+ player entities are created with Spawn Entity. Their
-        // skin-part customization is sent as a separate entity metadata packet.
         PacketEvents.getAPI().getPlayerManager().sendPacket(
                 viewer,
                 new WrapperPlayServerEntityMetadata(
-                        bot.entityId(), partialSkinMetadata()
+                        bot.entityId(), skinMetadata()
                 )
         );
     }
@@ -362,190 +343,119 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             WrapperPlayServerPlayerInfoUpdate.PlayerInfo info
     ) {
         PacketEvents.getAPI().getPlayerManager().sendPacket(
-                viewer,
-                new WrapperPlayServerPlayerInfoUpdate(action, info)
+                viewer, new WrapperPlayServerPlayerInfoUpdate(action, info)
         );
     }
 
-    private Vector initialBackwardDirection(Player player) {
-        return backwardDirection(player.getLocation().getYaw());
-    }
-
-    private Vector backwardDirection(float yaw) {
-        // Bukkit's yaw convention: sin(yaw), -cos(yaw) is opposite
-        // the horizontal camera direction.
-        double yawRadians = Math.toRadians(yaw);
-        return new Vector(
-                Math.sin(yawRadians), 0.0, -Math.cos(yawRadians)
+    private Location getBotLocation(Location base, ActiveBot activeBot) {
+        Location location = base.clone().add(
+                activeBot.backwardX * FOLLOW_DISTANCE,
+                FLY_HEIGHT,
+                activeBot.backwardZ * FOLLOW_DISTANCE
         );
-    }
 
-    private Location getDecoyLocation(
-            Location base,
-            FakeBot bot,
-            ActiveDecoys pair
-    ) {
-        double rightX = -pair.backwardZ;
-        double rightZ = pair.backwardX;
-        double offsetX = pair.backwardX * bot.backwardOffset
-                + rightX * bot.sideOffset;
-        double offsetZ = pair.backwardZ * bot.backwardOffset
-                + rightZ * bot.sideOffset;
-
-        Location location = base.clone().add(offsetX, 0.0, offsetZ);
-        // Keep the fake player's body facing the stored movement direction,
-        // never the suspect's live camera/head yaw.
-        float movementYaw = (float) Math.toDegrees(
-                Math.atan2(pair.backwardX, -pair.backwardZ)
-        );
-        location.setYaw(movementYaw);
+        // The bot faces the player while following just behind them.
+        location.setYaw(base.getYaw() + 180.0f);
         location.setPitch(0.0f);
         return location;
     }
 
-    private void updateDecoyPositions(UUID ownerId, ActiveDecoys pair) {
-        if (activeDecoys.get(ownerId) != pair || pair.hitDetected.get()) {
+    private void updateBotPosition(UUID ownerId, ActiveBot activeBot) {
+        if (activeBots.get(ownerId) != activeBot || activeBot.hitDetected.get()) {
             return;
         }
 
         Player viewer = plugin.getServer().getPlayer(ownerId);
         if (viewer == null || !viewer.isOnline()) {
-            removeDecoys(ownerId, pair, false);
+            removeBot(ownerId, activeBot, false);
             return;
         }
 
         Location base = viewer.getLocation();
-        // PlayerMoveEvent captures the actual rotation from incoming movement
-        // packets. This avoids relying only on a periodically sampled Bukkit
-        // location, which can lag behind rotation-only client packets.
-        Vector desiredBackward = backwardDirection(pair.latestYaw);
-        double headingDot = pair.backwardX * desiredBackward.getX()
-                + pair.backwardZ * desiredBackward.getZ();
+        updateFollowHeading(activeBot, activeBot.latestYaw);
+        Location next = getBotLocation(base, activeBot);
 
-        if (headingDot < DECOY_HEADING_CHANGE_DOT) {
-            // Do not teleport an existing client entity across the screen:
-            // vanilla interpolates entity teleports, which can visibly sweep
-            // the decoys through the camera's forward view during a 180 turn.
-            // Destroy + respawn at the same entity IDs makes the reposition
-            // discrete while preserving the IDs used by the FakeHit detector.
-            pair.backwardX = desiredBackward.getX();
-            pair.backwardZ = desiredBackward.getZ();
-            respawnDecoyFormation(viewer, base, pair);
-            return;
-        }
+        double deltaX = next.getX() - activeBot.x;
+        double deltaY = next.getY() - activeBot.y;
+        double deltaZ = next.getZ() - activeBot.z;
+        double distanceSquared = deltaX * deltaX
+                + deltaY * deltaY + deltaZ * deltaZ;
 
-        // Recompute exact world positions every tick. There is deliberately no
-        // movement speed cap: relative packets use the full player delta.
-        for (FakeBot bot : pair.bots) {
-            Location next = getDecoyLocation(base, bot, pair);
-            double deltaX = next.getX() - bot.x;
-            double deltaY = next.getY() - bot.y;
-            double deltaZ = next.getZ() - bot.z;
-            double distanceSquared = deltaX * deltaX
-                    + deltaY * deltaY + deltaZ * deltaZ;
-
-            if (Math.abs(deltaX) > 7.5
-                    || Math.abs(deltaY) > 7.5
-                    || Math.abs(deltaZ) > 7.5
-                    || distanceSquared > MAX_RELATIVE_MOVE_DISTANCE
-                    * MAX_RELATIVE_MOVE_DISTANCE) {
-                PacketEvents.getAPI().getPlayerManager().sendPacket(
-                        viewer,
-                        new WrapperPlayServerEntityTeleport(
-                                bot.entityId(),
-                                new Vector3d(next.getX(), next.getY(), next.getZ()),
-                                next.getYaw(),
-                                0.0f,
-                                true
-                        )
-                );
-            } else if (distanceSquared > 1.0E-8) {
-                PacketEvents.getAPI().getPlayerManager().sendPacket(
-                        viewer,
-                        new WrapperPlayServerEntityRelativeMoveAndRotation(
-                                bot.entityId(),
-                                deltaX,
-                                deltaY,
-                                deltaZ,
-                                next.getYaw(),
-                                0.0f,
-                                true
-                        )
-                );
-            }
-
-            bot.x = next.getX();
-            bot.y = next.getY();
-            bot.z = next.getZ();
-        }
-    }
-
-    private void respawnDecoyFormation(
-            Player viewer,
-            Location base,
-            ActiveDecoys pair
-    ) {
-        int[] entityIds = pair.bots.stream()
-                .mapToInt(FakeBot::entityId)
-                .toArray();
-        PacketEvents.getAPI().getPlayerManager().sendPacket(
-                viewer,
-                new WrapperPlayServerDestroyEntities(entityIds)
-        );
-
-        // Keep the profile UUIDs and entity IDs stable so a combat module that
-        // already selected a decoy continues targeting the same ID.
-        for (FakeBot bot : pair.bots) {
-            Location next = getDecoyLocation(base, bot, pair);
-            bot.x = next.getX();
-            bot.y = next.getY();
-            bot.z = next.getZ();
-
+        if (Math.abs(deltaX) > 7.5
+                || Math.abs(deltaY) > 7.5
+                || Math.abs(deltaZ) > 7.5
+                || distanceSquared > MAX_RELATIVE_MOVE_DISTANCE
+                * MAX_RELATIVE_MOVE_DISTANCE) {
             PacketEvents.getAPI().getPlayerManager().sendPacket(
                     viewer,
-                    new WrapperPlayServerSpawnEntity(
-                            bot.entityId(),
-                            bot.profileId(),
-                            EntityTypes.PLAYER,
-                            new com.github.retrooper.packetevents.protocol.world.Location(
-                                    bot.x, bot.y, bot.z, next.getYaw(), 0.0f
-                            ),
+                    new WrapperPlayServerEntityTeleport(
+                            activeBot.bot.entityId(),
+                            new Vector3d(next.getX(), next.getY(), next.getZ()),
                             next.getYaw(),
-                            0,
-                            null
+                            0.0f,
+                            true
                     )
             );
+        } else if (distanceSquared > 1.0E-8
+                || Math.abs(next.getYaw() - activeBot.lastSentYaw) > 0.5f) {
             PacketEvents.getAPI().getPlayerManager().sendPacket(
                     viewer,
-                    new WrapperPlayServerEntityMetadata(
-                            bot.entityId(), partialSkinMetadata()
+                    new WrapperPlayServerEntityRelativeMoveAndRotation(
+                            activeBot.bot.entityId(),
+                            deltaX,
+                            deltaY,
+                            deltaZ,
+                            next.getYaw(),
+                            0.0f,
+                            true
                     )
             );
         }
 
-        if (debug) {
-            plugin.getLogger().info("[CWguard debug] " + viewer.getName()
-                    + " check=" + checkName
-                    + " result=formation-respawn-behind"
-                    + " entityIds=" + entityIds[0] + ","
-                    + entityIds[1] + "," + entityIds[2]);
+        activeBot.x = next.getX();
+        activeBot.y = next.getY();
+        activeBot.z = next.getZ();
+        activeBot.lastSentYaw = next.getYaw();
+    }
+
+    private void updateFollowHeading(ActiveBot activeBot, float yaw) {
+        double yawRadians = Math.toRadians(yaw);
+        double desiredX = Math.sin(yawRadians);
+        double desiredZ = -Math.cos(yawRadians);
+
+        double dot = activeBot.backwardX * desiredX
+                + activeBot.backwardZ * desiredZ;
+        double cross = activeBot.backwardX * desiredZ
+                - activeBot.backwardZ * desiredX;
+        double angle = Math.atan2(cross, dot);
+        double step = Math.max(
+                -MAX_FOLLOW_TURN_RADIANS,
+                Math.min(MAX_FOLLOW_TURN_RADIANS, angle)
+        );
+
+        double cos = Math.cos(step);
+        double sin = Math.sin(step);
+        double nextX = activeBot.backwardX * cos
+                - activeBot.backwardZ * sin;
+        double nextZ = activeBot.backwardX * sin
+                + activeBot.backwardZ * cos;
+        double length = Math.sqrt(nextX * nextX + nextZ * nextZ);
+        if (length > 1.0E-8) {
+            activeBot.backwardX = nextX / length;
+            activeBot.backwardZ = nextZ / length;
         }
     }
 
-    private List<EntityData<?>> partialSkinMetadata() {
+    private List<EntityData<?>> skinMetadata() {
         // Player model-part customization is BYTE metadata index 17 in 1.21.4.
-        // Entity flags index 0 is intentionally omitted: bots are never invisible.
+        // No invisibility entity flag is sent.
         return List.of(
-                new EntityData<>(17, EntityDataTypes.BYTE, PARTIAL_SKIN_LAYERS)
+                new EntityData<>(17, EntityDataTypes.BYTE, FULL_SKIN_LAYERS)
         );
     }
 
-    private void resendPartialSkinMetadata(
-            UUID ownerId,
-            ActiveDecoys pair,
-            FakeBot bot
-    ) {
-        if (activeDecoys.get(ownerId) != pair || pair.hitDetected.get()) {
+    private void resendSkinMetadata(UUID ownerId, ActiveBot activeBot) {
+        if (activeBots.get(ownerId) != activeBot || activeBot.hitDetected.get()) {
             return;
         }
         Player viewer = plugin.getServer().getPlayer(ownerId);
@@ -553,76 +463,74 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             PacketEvents.getAPI().getPlayerManager().sendPacket(
                     viewer,
                     new WrapperPlayServerEntityMetadata(
-                            bot.entityId(), partialSkinMetadata()
+                            activeBot.bot.entityId(), skinMetadata()
                     )
             );
         }
     }
 
-    private void handleDecoyHit(UUID attackerId, BotReference reference) {
-        ActiveDecoys pair = reference.pair();
-        if (activeDecoys.get(attackerId) != pair) {
+    private void handleBotHit(UUID attackerId, BotReference reference) {
+        ActiveBot activeBot = reference.activeBot();
+        if (activeBots.get(attackerId) != activeBot) {
             return;
         }
 
         Player attacker = plugin.getServer().getPlayer(attackerId);
         if (attacker != null && attacker.isOnline()) {
-            int violation = alerts.recordViolation(attacker, checkName);
+            // Use the existing FakeHit check name and AlertManager. No new
+            // alert channel or message format is introduced.
+            alerts.recordViolation(attacker, checkName);
 
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + attacker.getName()
                         + " check=" + checkName
                         + " result=decoy-attacked"
                         + " fakeName=" + reference.bot().profileName()
-                        + " entityId=" + reference.bot().entityId()
-                        + " vl=" + violation);
+                        + " entityId=" + reference.bot().entityId());
             }
         }
 
-        removeDecoys(attackerId, pair, true);
+        removeBot(attackerId, activeBot, true);
     }
 
-    private void removeDecoys(UUID ownerId, ActiveDecoys pair, boolean sendPackets) {
-        if (!activeDecoys.remove(ownerId, pair)) {
+    private void removeBot(UUID ownerId, ActiveBot activeBot, boolean sendPackets) {
+        if (!activeBots.remove(ownerId, activeBot)) {
             return;
         }
 
-        BukkitTask removalTask = pair.removalTask;
-        if (removalTask != null && !removalTask.isCancelled()) {
-            removalTask.cancel();
-        }
-        BukkitTask movementTask = pair.movementTask;
-        if (movementTask != null && !movementTask.isCancelled()) {
-            movementTask.cancel();
-        }
+        cancelTask(activeBot.removalTask);
+        cancelTask(activeBot.movementTask);
+        botsByEntityId.remove(activeBot.bot.entityId());
 
         Player viewer = sendPackets ? plugin.getServer().getPlayer(ownerId) : null;
-        List<Integer> entityIds = new ArrayList<>(pair.bots.size());
-        List<UUID> profileIds = new ArrayList<>(pair.bots.size());
-
-        for (FakeBot bot : pair.bots) {
-            entityIds.add(bot.entityId());
-            profileIds.add(bot.profileId());
-            decoysByEntityId.remove(bot.entityId());
-        }
-
         if (viewer != null && viewer.isOnline()) {
-            int[] ids = entityIds.stream().mapToInt(Integer::intValue).toArray();
             PacketEvents.getAPI().getPlayerManager().sendPacket(
-                    viewer, new WrapperPlayServerDestroyEntities(ids)
+                    viewer,
+                    new WrapperPlayServerDestroyEntities(
+                            new int[]{activeBot.bot.entityId()}
+                    )
             );
             PacketEvents.getAPI().getPlayerManager().sendPacket(
-                    viewer, new WrapperPlayServerPlayerInfoRemove(profileIds)
+                    viewer,
+                    new WrapperPlayServerPlayerInfoRemove(
+                            List.of(activeBot.bot.profileId())
+                    )
             );
+        }
+    }
+
+    private void cancelTask(BukkitTask task) {
+        if (task != null && !task.isCancelled()) {
+            task.cancel();
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerMove(PlayerMoveEvent event) {
-        ActiveDecoys pair = activeDecoys.get(event.getPlayer().getUniqueId());
+        ActiveBot activeBot = activeBots.get(event.getPlayer().getUniqueId());
         Location destination = event.getTo();
-        if (pair != null && destination != null) {
-            pair.latestYaw = destination.getYaw();
+        if (activeBot != null && destination != null) {
+            activeBot.latestYaw = destination.getYaw();
         }
     }
 
@@ -630,27 +538,27 @@ public final class FakeHitCheck implements PacketCheck, Listener {
     public void onQuit(PlayerQuitEvent event) {
         UUID playerId = event.getPlayer().getUniqueId();
         pendingSpawnIds.remove(playerId);
-        ActiveDecoys pair = activeDecoys.get(playerId);
-        if (pair != null) {
-            removeDecoys(playerId, pair, false);
+        ActiveBot activeBot = activeBots.get(playerId);
+        if (activeBot != null) {
+            removeBot(playerId, activeBot, false);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldChange(PlayerChangedWorldEvent event) {
         UUID playerId = event.getPlayer().getUniqueId();
-        ActiveDecoys pair = activeDecoys.get(playerId);
-        if (pair != null) {
-            removeDecoys(playerId, pair, true);
+        ActiveBot activeBot = activeBots.get(playerId);
+        if (activeBot != null) {
+            removeBot(playerId, activeBot, true);
         }
     }
 
     public void clear() {
-        for (var entry : activeDecoys.entrySet()) {
-            removeDecoys(entry.getKey(), entry.getValue(), true);
+        for (var entry : activeBots.entrySet()) {
+            removeBot(entry.getKey(), entry.getValue(), true);
         }
-        activeDecoys.clear();
-        decoysByEntityId.clear();
+        activeBots.clear();
+        botsByEntityId.clear();
         pendingSpawnIds.clear();
     }
 
@@ -672,26 +580,15 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private final UUID profileId;
         private final String profileName;
         private final int pingMs;
-        private final double backwardOffset;
-        private final double sideOffset;
         private double x;
         private double y;
         private double z;
 
-        private FakeBot(
-                int entityId,
-                UUID profileId,
-                String profileName,
-                int pingMs,
-                double backwardOffset,
-                double sideOffset
-        ) {
+        private FakeBot(int entityId, UUID profileId, String profileName, int pingMs) {
             this.entityId = entityId;
             this.profileId = profileId;
             this.profileName = profileName;
             this.pingMs = pingMs;
-            this.backwardOffset = backwardOffset;
-            this.sideOffset = sideOffset;
         }
 
         private int entityId() { return entityId; }
@@ -700,26 +597,35 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         private int pingMs() { return pingMs; }
     }
 
-    private record BotReference(UUID ownerId, FakeBot bot, ActiveDecoys pair) {}
+    private record BotReference(UUID ownerId, FakeBot bot, ActiveBot activeBot) {}
 
-    private static final class ActiveDecoys {
-        private final List<FakeBot> bots;
+    private static final class ActiveBot {
+        private final FakeBot bot;
         private final AtomicBoolean hitDetected = new AtomicBoolean(false);
         private volatile BukkitTask removalTask;
         private volatile BukkitTask movementTask;
-        private double backwardX;
-        private double backwardZ;
         private volatile float latestYaw;
-        private ActiveDecoys(
-                List<FakeBot> bots,
-                double backwardX,
-                double backwardZ,
+        private volatile double backwardX;
+        private volatile double backwardZ;
+        private float lastSentYaw;
+
+        private ActiveBot(
+                FakeBot bot,
+                double x,
+                double y,
+                double z,
                 float initialYaw
         ) {
-            this.bots = bots;
-            this.backwardX = backwardX;
-            this.backwardZ = backwardZ;
+            this.bot = bot;
+            this.bot.x = x;
+            this.bot.y = y;
+            this.bot.z = z;
             this.latestYaw = initialYaw;
+
+            double yawRadians = Math.toRadians(initialYaw);
+            this.backwardX = Math.sin(yawRadians);
+            this.backwardZ = -Math.cos(yawRadians);
+            this.lastSentYaw = initialYaw + 180.0f;
         }
     }
 }

@@ -266,18 +266,14 @@ checks:
     check-name: "FakeHit"
 
     # A random chance between these limits is rolled after a melee attack packet.
-    minimum-spawn-chance: 0.30
-    maximum-spawn-chance: 0.45
+    minimum-spawn-chance: 0.15
+    maximum-spawn-chance: 0.20
 
-    # Three targetable client-only survival players appear for 6 seconds (120 ticks).
-    # They use the viewer's skin and selected outer skin layers for a ghost-like look.
-    # The group stays behind the viewer's horizontal camera direction.
-    # Rotation comes from PlayerMoveEvent and is applied on the next server tick.
-    # Turns destroy and respawn the
-    # client-only entities at the new rear position using the same entity IDs.
-    # Normal movement follows with uncapped, exact per-tick relative deltas.
-    # Random tab-list ping is independently 1..120 ms.
-    lifetime-ticks: 120
+    # One visible client-only player follows the attacker just behind them.
+    # It has no server-side entity, AI, collision, or real-world hitbox.
+    # Automatic spawns last 5 seconds (100 ticks at 20 TPS).
+    # The manual /cwguard spawn bot command can override this lifetime.
+    lifetime-ticks: 100
     maximum-fake-ping-ms: 120
 
     debug:

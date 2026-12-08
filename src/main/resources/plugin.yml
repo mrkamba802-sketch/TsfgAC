@@ -9,8 +9,8 @@ depend:
 
 commands:
   cwguard:
-    description: Reload CWguard configuration and checks
-    usage: /cwguard reload
+    description: Manage and reload CWguard
+    usage: /cwguard reload or /cwguard spawn bot <1s|5m|1h>
     permission: cwguard.admin
 
 permissions:
@@ -18,5 +18,5 @@ permissions:
     description: Receive CWguard detection alerts
     default: op
   cwguard.admin:
-    description: Reload CWguard configuration
+    description: Manage CWguard checks and FakeHit test bots
     default: op
