@@ -77,11 +77,11 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "ClickPearl");
         this.minimumHeldTimeMillis = Math.max(
-                0L, Math.min(1000L, config.getLong("minimum-held-time-ms", 100L))
+                0L, Math.min(1000L, config.getLong("minimum-held-time-ms", 50L))
         );
         this.minimumHeldTimeNanos = minimumHeldTimeMillis * 1_000_000L;
         this.inventoryClickWindowNanos = Math.max(
-                0L, Math.min(2000L, config.getLong("inventory-click-window-ms", 500L))
+                0L, Math.min(2000L, config.getLong("inventory-click-window-ms", 150L))
         ) * 1_000_000L;
         this.rapidSlotSwapWindowNanos = Math.max(
                 0L, Math.min(2000L, config.getLong("rapid-slot-swap-window-ms", 300L))
