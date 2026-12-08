@@ -19,6 +19,7 @@ import dev.cwguard.listener.PlayerStateListener;
 import dev.cwguard.packet.PacketCheckManager;
 import dev.cwguard.packet.PacketEventsHook;
 import org.bukkit.ChatColor;
+import org.bukkit.event.HandlerList;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
@@ -918,6 +919,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
     @Override
     public void onDisable() {
+        // Unregister Bukkit handlers before tearing down checks or closing the plugin classloader.
+        HandlerList.unregisterAll(this);
+
         if (packetEventsHook != null) {
             packetEventsHook.unregister();
         }

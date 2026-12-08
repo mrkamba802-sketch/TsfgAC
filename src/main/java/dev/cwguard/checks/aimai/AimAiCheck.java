@@ -13,6 +13,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -69,6 +70,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
             ConcurrentHashMap.newKeySet();
 
     private volatile AimAiMath.Model model;
+    private volatile boolean active = true;
 
     public AimAiCheck(JavaPlugin plugin, ConfigurationSection config) {
         this.plugin = plugin;
@@ -102,7 +104,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        if (!WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+        if (!active || !WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
             return;
         }
 
@@ -155,7 +157,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
-        if (!(event.getDamager() instanceof Player attacker)
+        if (!active || !(event.getDamager() instanceof Player attacker)
                 || event.getFinalDamage() <= 0.0
                 || (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
                 && event.getCause() != EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK)) {
@@ -328,7 +330,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     public boolean startTraining(Player target, TrainingLabel label,
                                  CommandSender requester) {
-        if (trainingSessions.containsKey(target.getUniqueId())) {
+        if (!active || trainingSessions.containsKey(target.getUniqueId())) {
             return false;
         }
         int requiredHits = label == TrainingLabel.CHEAT
@@ -348,6 +350,9 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     public boolean stopTraining(Player target, CommandSender requester) {
+        if (!active) {
+            return false;
+        }
         TrainingSession session = trainingSessions.remove(target.getUniqueId());
         if (session == null) {
             return false;
@@ -359,6 +364,9 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     public boolean toggleAlerts(Player player) {
+        if (!active) {
+            return false;
+        }
         UUID playerId = player.getUniqueId();
         boolean enabled;
         if (disabledAlertRecipients.remove(playerId)) {
@@ -518,6 +526,9 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
+        if (!active) {
+            return;
+        }
         UUID playerId = event.getPlayer().getUniqueId();
         rotationStates.remove(playerId);
         detectionStates.remove(playerId);
@@ -532,15 +543,25 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldChange(PlayerChangedWorldEvent event) {
-        rotationStates.remove(event.getPlayer().getUniqueId());
+        if (active) {
+            rotationStates.remove(event.getPlayer().getUniqueId());
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
-        rotationStates.remove(event.getPlayer().getUniqueId());
+        if (active) {
+            rotationStates.remove(event.getPlayer().getUniqueId());
+        }
     }
 
     public void clear() {
+        if (!active) {
+            return;
+        }
+        active = false;
+        HandlerList.unregisterAll(this);
+
         for (TrainingSession session : trainingSessions.values()) {
             session.requester.sendMessage(ChatColor.translateAlternateColorCodes('&',
                     "&c[CWguard] [Aim AI] Training interrupted by plugin shutdown."));
@@ -549,6 +570,8 @@ public final class AimAiCheck implements PacketCheck, Listener {
         rotationStates.clear();
         detectionStates.clear();
         lastAlertNanos.clear();
+        disabledAlertRecipients.clear();
+        model = null;
     }
 
     private static int clamp(int value, int minimum, int maximum) {
