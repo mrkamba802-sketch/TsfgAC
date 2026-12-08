@@ -71,8 +71,38 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         ConfigurationSection airStuckConfig =
                 getConfig().getConfigurationSection("checks.air-stuck");
-        if (airStuckConfig != null && airStuckConfig.getBoolean("enabled", true)) {
-            airStuckCheck = new AirStuckCheck(this, airStuckConfig, alertManager);
+        if (airStuckConfig != null) {
+            ConfigurationSection groundConfig = airStuckConfig.getConfigurationSection("ground");
+            if (groundConfig == null) {
+                groundConfig = airStuckConfig.createSection("ground");
+            }
+            boolean groundConfigChanged = false;
+            if (!groundConfig.contains("enabled")) {
+                groundConfig.set("enabled", true);
+                groundConfigChanged = true;
+            }
+            if (!groundConfig.contains("required-suspicious-ticks")) {
+                groundConfig.set("required-suspicious-ticks", 8);
+                groundConfigChanged = true;
+            }
+            if (!groundConfig.contains("maximum-vertical-delta")) {
+                groundConfig.set("maximum-vertical-delta", 0.01);
+                groundConfigChanged = true;
+            }
+            if (!groundConfig.contains("maximum-vertical-velocity")) {
+                groundConfig.set("maximum-vertical-velocity", 0.03);
+                groundConfigChanged = true;
+            }
+            if (!groundConfig.contains("repeat-flag-interval-ticks")) {
+                groundConfig.set("repeat-flag-interval-ticks", 60);
+                groundConfigChanged = true;
+            }
+            if (groundConfigChanged) {
+                saveConfig();
+            }
+            if (airStuckConfig.getBoolean("enabled", true)) {
+                airStuckCheck = new AirStuckCheck(this, airStuckConfig, alertManager);
+            }
         }
 
         ConfigurationSection noFallConfig =
@@ -353,38 +383,72 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             return true;
         }
 
-        if (args.length == 3
+        if (args.length >= 3 && args.length <= 4
                 && args[0].equalsIgnoreCase("spawn")
                 && args[1].equalsIgnoreCase("bot")) {
-            if (!(sender instanceof org.bukkit.entity.Player player)) {
-                sender.sendMessage("§cЭта команда доступна только игроку.");
-                return true;
-            }
             if (fakeHitCheck == null) {
                 sender.sendMessage("§cПроверка FakeHit отключена в config.yml.");
                 return true;
             }
 
+            org.bukkit.entity.Player target;
+            String durationInput = null;
+            boolean durationOnly = args.length == 3
+                    && BOT_DURATION_PATTERN.matcher(args[2]).matches();
+
+            if (durationOnly) {
+                if (!(sender instanceof org.bukkit.entity.Player player)) {
+                    sender.sendMessage("§cДля консоли укажи ник: /cwguard spawn bot <игрок> [время].");
+                    return true;
+                }
+                target = player;
+                durationInput = args[2];
+            } else {
+                target = getServer().getPlayerExact(args[2]);
+                if (target == null) {
+                    sender.sendMessage("§cИгрок §f" + args[2] + " §cне найден или не в сети.");
+                    return true;
+                }
+                if (args.length == 4) {
+                    durationInput = args[3];
+                }
+            }
+
             long durationTicks;
             try {
-                durationTicks = parseBotDurationTicks(args[2]);
+                durationTicks = durationInput == null
+                        ? Math.max(20L, Math.min(MAX_MANUAL_BOT_DURATION_SECONDS * 20L,
+                                getConfig().getLong("checks.fake-hit.lifetime-ticks", 100L)))
+                        : parseBotDurationTicks(durationInput);
             } catch (IllegalArgumentException exception) {
                 sender.sendMessage("§eИспользование: /cwguard spawn bot <1s|5m|1h>");
+                sender.sendMessage("§eИли: /cwguard spawn bot <игрок> [1s|5m|1h]");
                 sender.sendMessage("§7Допустимое время: от 1 секунды до 7 дней.");
                 return true;
             }
 
-            if (!fakeHitCheck.spawnManualBot(player, durationTicks)) {
-                sender.sendMessage("§cУ тебя уже есть активный FakeHit-бот.");
+            if (!fakeHitCheck.spawnManualBot(target, durationTicks)) {
+                sender.sendMessage("§cУ игрока §f" + target.getName()
+                        + " §cуже есть активный FakeHit-бот.");
                 return true;
             }
 
-            sender.sendMessage("§aFakeHit-бот создан на §f" + args[2] + "§a.");
+            String durationLabel = durationInput == null
+                    ? "по настройке lifetime-ticks"
+                    : durationInput;
+            sender.sendMessage("§aFakeHit-бот создан для §f" + target.getName()
+                    + " §aна §f" + durationLabel + "§a.");
+            if (!(sender instanceof org.bukkit.entity.Player player)
+                    || !player.getUniqueId().equals(target.getUniqueId())) {
+                target.sendMessage("§aДля тебя создан FakeHit-бот на §f"
+                        + durationLabel + "§a.");
+            }
             return true;
         }
 
         sender.sendMessage("§eИспользование: /cwguard reload");
         sender.sendMessage("§eИли: /cwguard spawn bot <1s|5m|1h>");
+        sender.sendMessage("§eИли: /cwguard spawn bot <игрок> [1s|5m|1h]");
         return true;
     }
 

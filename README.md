@@ -30,7 +30,7 @@ Requirements: JDK 21+ and Maven 3.9+.
 mvn clean verify
 ```
 
-The plugin JAR is created under `target/CWguard-1.3.0.jar`.
+The plugin JAR is created under `target/CWguard-1.0.0.jar`.
 
 ## Installation
 
@@ -53,10 +53,10 @@ Manual FakeHit testing (requires `cwguard.admin`):
 ```text
 /cwguard spawn bot 1s
 /cwguard spawn bot 5m
-/cwguard spawn bot 1h
+/cwguard spawn bot <ник> 5m
 ```
 
-The command creates one visible client-only bot for the command sender. It follows the sender until the requested duration expires; valid units are `s`, `m`, and `h` (maximum seven days). An active bot cannot be duplicated for the same player.
+The command creates one visible client-only bot for the selected online player. Use `/cwguard spawn bot <duration>` to spawn it for yourself, or `/cwguard spawn bot <player> [duration]` to spawn it for another player (duration omitted means the configured lifetime). Valid units are `s`, `m`, and `h` (maximum seven days). Console can use the player-name form. An active bot cannot be duplicated for the same player.
 
 ## Alert format
 
@@ -77,7 +77,7 @@ Each occurrence is delivered separately in order. With the default 3-second inte
 
 ### AirStuck
 
-AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. On a confirmed flag, it can return the player to the last server-confirmed grounded position from the current jump. It is an experimental heuristic; test the setback setting on a staging server.
+AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. The Air subcheck looks for frozen movement while unsupported after falling evidence; the Ground subcheck looks for repeated client/server ground-state disagreement while collision shapes confirm support and vertical movement is stable. Ground mode only alerts and never teleports the player. The Air subcheck can return a confirmed player to the last server-confirmed grounded position from the current jump. Both are experimental heuristics and should be tested on a staging server.
 
 ### NoFall
 

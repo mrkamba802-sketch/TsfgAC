@@ -40,6 +40,16 @@ checks:
 
     maximum-sample-interval-ms: 150
 
+    # Ground mode looks for repeated client/server ground-state disagreement:
+    # server collision support exists, but all movement packets claim airborne
+    # while vertical position and velocity remain stable. This is alert-only.
+    ground:
+      enabled: true
+      required-suspicious-ticks: 8
+      maximum-vertical-delta: 0.01
+      maximum-vertical-velocity: 0.03
+      repeat-flag-interval-ticks: 60
+
     exemptions:
       creative: true
       spectator: true

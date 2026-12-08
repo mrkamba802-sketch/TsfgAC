@@ -53,6 +53,11 @@ public final class AirStuckCheck implements PacketCheck {
     private final double minimumFallDistance;
     private final double supportTolerance;
     private final double supportSurfaceEpsilon;
+    private final boolean groundCheckEnabled;
+    private final double groundVerticalDelta;
+    private final double groundVerticalVelocity;
+    private final int groundRequiredTicks;
+    private final int groundRepeatIntervalTicks;
 
     private final boolean ignoreCreative;
     private final boolean ignoreSpectator;
@@ -115,6 +120,13 @@ public final class AirStuckCheck implements PacketCheck {
         this.supportSurfaceEpsilon = nonNegative(
                 config, "support-surface-epsilon", 0.02
         );
+
+        ConfigurationSection ground = config.getConfigurationSection("ground");
+        this.groundCheckEnabled = bool(ground, "enabled", true);
+        this.groundVerticalDelta = nonNegative(ground, "maximum-vertical-delta", 0.01);
+        this.groundVerticalVelocity = nonNegative(ground, "maximum-vertical-velocity", 0.03);
+        this.groundRequiredTicks = Math.max(3, integer(ground, "required-suspicious-ticks", 8));
+        this.groundRepeatIntervalTicks = Math.max(20, integer(ground, "repeat-flag-interval-ticks", 60));
 
         ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
         this.ignoreCreative = bool(exemptions, "creative", true);
@@ -186,7 +198,7 @@ public final class AirStuckCheck implements PacketCheck {
 
     public void start() {
         for (Player player : plugin.getServer().getOnlinePlayers()) {
-            players.put(player.getUniqueId(), new PlayerState(player, newTracker()));
+            players.put(player.getUniqueId(), new PlayerState(player, newTracker(), newGroundTracker()));
         }
 
         samplingTask = plugin.getServer().getScheduler().runTaskTimer(
@@ -233,9 +245,10 @@ public final class AirStuckCheck implements PacketCheck {
     private void grantGrace(Player player, int ticks) {
         PlayerState state = players.computeIfAbsent(
                 player.getUniqueId(),
-                ignored -> new PlayerState(player, newTracker())
+                ignored -> new PlayerState(player, newTracker(), newGroundTracker())
         );
         state.graceTicks = Math.max(state.graceTicks, ticks);
+        state.groundTracker.reset();
         state.packetPositionInitialized = false;
         state.pendingPacketSamples = 0;
         state.pendingPacketDeltaX = 0.0;
@@ -250,7 +263,7 @@ public final class AirStuckCheck implements PacketCheck {
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             players.computeIfAbsent(
                     player.getUniqueId(),
-                    ignored -> new PlayerState(player, newTracker())
+                    ignored -> new PlayerState(player, newTracker(), newGroundTracker())
             );
         }
 
@@ -266,6 +279,7 @@ public final class AirStuckCheck implements PacketCheck {
             if (!state.worldId.equals(player.getWorld().getUID())) {
                 state.worldId = player.getWorld().getUID();
                 state.graceTicks = teleportGraceTicks;
+                state.groundTracker.reset();
                 state.packetPositionInitialized = false;
                 resetMovementState(player, state);
                 continue;
@@ -273,11 +287,13 @@ public final class AirStuckCheck implements PacketCheck {
 
             if (state.graceTicks > 0) {
                 state.graceTicks--;
+                state.groundTracker.reset();
                 resetMovementState(player, state);
                 continue;
             }
 
             if (!isEligible(player)) {
+                state.groundTracker.reset();
                 resetMovementState(player, state);
                 continue;
             }
@@ -285,6 +301,7 @@ public final class AirStuckCheck implements PacketCheck {
             if (state.lastSampleNanos != 0L
                     && nowNanos - state.lastSampleNanos > maximumSampleIntervalNanos) {
                 // A long server tick is inconclusive; do not treat it as player freeze.
+                state.groundTracker.reset();
                 resetMovementState(player, state);
                 continue;
             }
@@ -295,12 +312,16 @@ public final class AirStuckCheck implements PacketCheck {
                 // point to return to if the player later freezes in mid-air.
                 if (support == SupportResult.SUPPORTED) {
                     state.lastGroundedLocation = player.getLocation().clone();
+                    evaluateGroundCheck(player, state, serverTick);
+                } else {
+                    state.groundTracker.reset();
                 }
-                // Supported or unknown (e.g. unloaded neighboring chunk): no evidence.
+                // Supported or unknown (e.g. unloaded neighboring chunk): no AirStuck evidence.
                 resetMovementState(player, state);
                 continue;
             }
 
+            state.groundTracker.reset();
             if (ignoreSpecialBlocks && touchesSpecialBlock(player)) {
                 resetMovementState(player, state);
                 continue;
@@ -345,7 +366,7 @@ public final class AirStuckCheck implements PacketCheck {
             );
 
             if (candidate) {
-                state.violations = alerts.recordViolation(player, checkName);
+                state.violations = alerts.recordViolation(player, checkName + " (Air)");
 
                 Location launchPosition = state.lastGroundedLocation;
                 if (returnToJumpOrigin
@@ -390,6 +411,11 @@ public final class AirStuckCheck implements PacketCheck {
 
             state.lastPacketOnGround = sample.clientOnGround();
             state.lastPacketCount++;
+            if (sample.clientOnGround()) {
+                state.pendingClientGroundPackets++;
+            } else {
+                state.pendingClientAirbornePackets++;
+            }
 
             if (!sample.positionChanged()) {
                 continue;
@@ -563,6 +589,37 @@ public final class AirStuckCheck implements PacketCheck {
         return false;
     }
 
+    private void evaluateGroundCheck(Player player, PlayerState state, long tick) {
+        if (!groundCheckEnabled || state.lastPacketCount == 0) {
+            state.groundTracker.reset();
+            return;
+        }
+
+        // Every packet in this server tick must claim airborne while the
+        // server confirms collision support and vertical motion stays stable.
+        boolean clientClaimsAirborne = state.pendingClientAirbornePackets > 0
+                && state.pendingClientGroundPackets == 0;
+        double serverDeltaY = player.getY() - state.lastY;
+        double verticalVelocity = player.getVelocity().getY();
+        boolean verticallyStable = Math.abs(serverDeltaY) <= groundVerticalDelta
+                && Math.abs(verticalVelocity) <= groundVerticalVelocity;
+
+        if (state.groundTracker.observe(
+                true, clientClaimsAirborne, verticallyStable, tick
+        )) {
+            int violations = alerts.recordViolation(player, checkName + " (Ground)");
+            if (debug) {
+                plugin.getLogger().info(
+                        "[CWguard debug] " + player.getName()
+                                + " check=" + checkName + " (Ground)"
+                                + " vl=" + violations
+                                + " suspiciousTicks=" + state.groundTracker.getSuspiciousTicks()
+                                + " packetCount=" + state.lastPacketCount
+                );
+            }
+        }
+    }
+
     private void resetMovementState(Player player, PlayerState state) {
         state.tracker.reset();
         state.airborneTicks = 0;
@@ -574,6 +631,9 @@ public final class AirStuckCheck implements PacketCheck {
         state.pendingPacketDeltaX = 0.0;
         state.pendingPacketDeltaY = 0.0;
         state.pendingPacketDeltaZ = 0.0;
+        state.pendingClientGroundPackets = 0;
+        state.pendingClientAirbornePackets = 0;
+        state.lastPacketCount = 0;
     }
 
     private AirStuckEvidenceTracker newTracker() {
@@ -585,6 +645,17 @@ public final class AirStuckCheck implements PacketCheck {
                 downwardEvidenceDelta,
                 repeatFlagIntervalTicks
         );
+    }
+
+    private AirStuckGroundEvidenceTracker newGroundTracker() {
+        return new AirStuckGroundEvidenceTracker(
+                groundRequiredTicks,
+                groundRepeatIntervalTicks
+        );
+    }
+
+    private static int integer(ConfigurationSection section, String path, int fallback) {
+        return section == null ? fallback : section.getInt(path, fallback);
     }
 
     private static double nonNegative(ConfigurationSection section, String path, double fallback) {
@@ -618,6 +689,7 @@ public final class AirStuckCheck implements PacketCheck {
 
     private static final class PlayerState {
         private final AirStuckEvidenceTracker tracker;
+        private final AirStuckGroundEvidenceTracker groundTracker;
         private UUID worldId;
         private double lastX;
         private double lastY;
@@ -639,9 +711,16 @@ public final class AirStuckCheck implements PacketCheck {
         private int pendingPacketSamples;
         private boolean lastPacketOnGround;
         private int lastPacketCount;
+        private int pendingClientGroundPackets;
+        private int pendingClientAirbornePackets;
 
-        private PlayerState(Player player, AirStuckEvidenceTracker tracker) {
+        private PlayerState(
+                Player player,
+                AirStuckEvidenceTracker tracker,
+                AirStuckGroundEvidenceTracker groundTracker
+        ) {
             this.tracker = tracker;
+            this.groundTracker = groundTracker;
             this.worldId = player.getWorld().getUID();
             this.lastX = player.getX();
             this.lastY = player.getY();
