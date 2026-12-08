@@ -301,6 +301,19 @@ checks:
     debug:
       enabled: false
 
+  reach:
+    enabled: true
+    check-name: "Reach"
+    # Uses ENTITY_INTERACTION_RANGE plus a small edge tolerance.
+    tolerance: 0.25
+    # The suspicious hit is cancelled immediately; alerts require repetition.
+    required-suspicious-hits: 2
+    suspicion-window-ms: 1500
+    exemptions:
+      spectator: true
+    debug:
+      enabled: false
+
   aim-a:
     enabled: true
     check-name: "Aim-A"

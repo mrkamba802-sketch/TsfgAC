@@ -7,12 +7,12 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -148,26 +148,28 @@ public final class AimACheck implements PacketCheck, Listener {
             return;
         }
 
+        WrapperPlayClientInteractEntity packet =
+                new WrapperPlayClientInteractEntity(event);
+        if (packet.getAction()
+                != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
+            return;
+        }
+
         long now = System.nanoTime();
-        SnapRotation candidate;
         synchronized (state) {
-            candidate = state.pendingSnap;
+            SnapRotation candidate = state.pendingSnap;
             state.pendingSnap = null;
+            state.pendingSnapAttack = null;
             if (candidate == null
                     || now < candidate.timestampNanos()
                     || now - candidate.timestampNanos() > snapAttackWindowNanos) {
                 return;
             }
-        }
 
-        int targetEntityId = packet.getEntityId();
-        SnapRotation snap = candidate;
-        plugin.getServer().getScheduler().runTask(
-                plugin,
-                () -> evaluateSnapAttack(
-                        playerId, state, targetEntityId, snap, now
-                )
-        );
+            state.pendingSnapAttack = new PendingSnapAttack(
+                    packet.getEntityId(), candidate, now
+            );
+        }
     }
 
     private void handleRotationPacket(PacketReceiveEvent event) {
@@ -250,6 +252,7 @@ public final class AimACheck implements PacketCheck, Listener {
                             && now - state.lastGcdAlertNanos >= GCD_ALERT_COOLDOWN_NANOS) {
                         state.gcdBadWindows = 0;
                         state.lastGcdAlertNanos = now;
+                        state.cancelNextAttack = true;
                         gcdFlag = true;
                     }
                 }
@@ -302,25 +305,68 @@ public final class AimACheck implements PacketCheck, Listener {
         }
     }
 
-    private void evaluateSnapAttack(
-            UUID playerId,
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player player)
+                || !(event.getEntity() instanceof LivingEntity target)
+                || event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                || target.getUniqueId().equals(player.getUniqueId())) {
+            return;
+        }
+
+        AimState state = states.get(player.getUniqueId());
+        if (state == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        boolean cancelGcd;
+        PendingSnapAttack pendingSnap = null;
+        synchronized (state) {
+            cancelGcd = state.cancelNextAttack;
+            state.cancelNextAttack = false;
+
+            PendingSnapAttack candidate = state.pendingSnapAttack;
+            state.pendingSnapAttack = null;
+            if (candidate != null
+                    && candidate.targetEntityId() == target.getEntityId()
+                    && now >= candidate.attackNanos()
+                    && now - candidate.attackNanos()
+                            <= snapAttackWindowNanos + 250_000_000L) {
+                pendingSnap = candidate;
+            }
+        }
+
+        if (cancelGcd) {
+            event.setCancelled(true);
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " subcheck=GCD"
+                        + " result=attack-cancelled");
+            }
+            return;
+        }
+
+        if (pendingSnap != null && evaluateSnapAttack(
+                player, target, state, pendingSnap.rotation(), pendingSnap.attackNanos()
+        )) {
+            event.setCancelled(true);
+        }
+    }
+
+    private boolean evaluateSnapAttack(
+            Player player,
+            LivingEntity target,
             AimState state,
-            int targetEntityId,
             SnapRotation snap,
             long attackNanos
     ) {
-        if (states.get(playerId) != state) {
-            return;
-        }
-
-        Player player = plugin.getServer().getPlayer(playerId);
-        if (player == null || !player.isOnline()) {
-            return;
-        }
-
-        Entity target = findEntity(player.getWorld(), targetEntityId);
-        if (!(target instanceof LivingEntity) || target.getUniqueId().equals(playerId)) {
-            return;
+        UUID playerId = player.getUniqueId();
+        if (states.get(playerId) != state
+                || target.getUniqueId().equals(playerId)
+                || !player.getWorld().equals(target.getWorld())) {
+            return false;
         }
 
         Location eye = player.getEyeLocation();
@@ -330,7 +376,7 @@ public final class AimACheck implements PacketCheck, Listener {
         double dz = box.getCenterZ() - eye.getZ();
         double horizontalDistance = Math.hypot(dx, dz);
         if (horizontalDistance < 0.05) {
-            return;
+            return false;
         }
 
         double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
@@ -349,15 +395,16 @@ public final class AimACheck implements PacketCheck, Listener {
                 || afterError > snapMaximumFinalError
                 || beforeError - afterError < snapMinimumImprovement
                 || snap.magnitude() < snapMinimumAngle) {
-            return;
+            return false;
         }
 
+        int targetEntityId = target.getEntityId();
         boolean confirmed = false;
         int eventCount = 0;
         int distinctTargets = 0;
         synchronized (state) {
             if (states.get(playerId) != state) {
-                return;
+                return false;
             }
             while (!state.snapEvents.isEmpty()
                     && attackNanos - state.snapEvents.peekFirst().timestampNanos()
@@ -396,20 +443,15 @@ public final class AimACheck implements PacketCheck, Listener {
         }
 
         if (confirmed) {
-            flag(playerId, "SNAP", "events=" + eventCount
-                    + ", targets=" + distinctTargets
-                    + ", before=" + round(beforeError)
-                    + ", after=" + round(afterError));
-        }
-    }
-
-    private Entity findEntity(World world, int entityId) {
-        for (Entity entity : world.getEntities()) {
-            if (entity.getEntityId() == entityId) {
-                return entity;
+            alerts.recordViolation(player, checkName + " (SNAP)");
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " subcheck=SNAP"
+                        + " result=attack-cancelled");
             }
         }
-        return null;
+        return confirmed;
     }
 
     private void pruneRotationSamples(AimState state, long now) {
@@ -516,6 +558,13 @@ public final class AimACheck implements PacketCheck, Listener {
     private record SnapEvent(long timestampNanos, int targetEntityId) {
     }
 
+    private record PendingSnapAttack(
+            int targetEntityId,
+            SnapRotation rotation,
+            long attackNanos
+    ) {
+    }
+
     private static final class AimState {
         private final ArrayDeque<AimAMath.RotationDelta> rotationSamples =
                 new ArrayDeque<>();
@@ -531,5 +580,7 @@ public final class AimACheck implements PacketCheck, Listener {
         private int gcdCleanWindows;
         private long lastGcdAlertNanos;
         private SnapRotation pendingSnap;
+        private PendingSnapAttack pendingSnapAttack;
+        private boolean cancelNextAttack;
     }
 }

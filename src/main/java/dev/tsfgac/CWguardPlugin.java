@@ -8,6 +8,7 @@ import dev.tsfgac.checks.aimb.AimBCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
+import dev.tsfgac.checks.reach.ReachCheck;
 import dev.tsfgac.checks.wallhit.WallHitCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
@@ -34,6 +35,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private NoWebCheck noWebCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
+    private ReachCheck reachCheck;
     private FakeHitCheck fakeHitCheck;
     private AimACheck aimACheck;
     private AimBCheck aimBCheck;
@@ -231,6 +233,47 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             fakeHitCheck = new FakeHitCheck(this, fakeHitConfig, alertManager);
         }
 
+        // Reach uses the player's effective entity-interaction attribute and a
+        // small configurable edge tolerance. Add defaults to existing configs.
+        ConfigurationSection reachConfig = checksConfig.getConfigurationSection("reach");
+        boolean reachConfigChanged = reachConfig == null;
+        if (reachConfig == null) {
+            reachConfig = checksConfig.createSection("reach");
+            reachConfig.set("enabled", true);
+            reachConfig.set("check-name", "Reach");
+            reachConfig.set("tolerance", 0.25);
+            reachConfig.set("required-suspicious-hits", 2);
+            reachConfig.set("suspicion-window-ms", 1500);
+            reachConfig.set("exemptions.spectator", true);
+            reachConfig.set("debug.enabled", false);
+        }
+        if (!reachConfig.contains("tolerance")) {
+            reachConfig.set("tolerance", 0.25);
+            reachConfigChanged = true;
+        }
+        if (!reachConfig.contains("required-suspicious-hits")) {
+            reachConfig.set("required-suspicious-hits", 2);
+            reachConfigChanged = true;
+        }
+        if (!reachConfig.contains("suspicion-window-ms")) {
+            reachConfig.set("suspicion-window-ms", 1500);
+            reachConfigChanged = true;
+        }
+        if (!reachConfig.contains("exemptions.spectator")) {
+            reachConfig.set("exemptions.spectator", true);
+            reachConfigChanged = true;
+        }
+        if (!reachConfig.contains("debug.enabled")) {
+            reachConfig.set("debug.enabled", false);
+            reachConfigChanged = true;
+        }
+        if (reachConfigChanged) {
+            saveConfig();
+        }
+        if (reachConfig.getBoolean("enabled", true)) {
+            reachCheck = new ReachCheck(this, reachConfig, alertManager);
+        }
+
         // Add Aim-A defaults for existing config files without overwriting
         // thresholds already chosen by the server owner.
         ConfigurationSection aimAConfig = checksConfig.getConfigurationSection("aim-a");
@@ -352,6 +395,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("WallHit melee occlusion check enabled.");
         }
 
+        if (reachCheck != null) {
+            getServer().getPluginManager().registerEvents(reachCheck, this);
+            getLogger().info("Reach melee distance check enabled.");
+        }
+
         if (fakeHitCheck != null) {
             getServer().getPluginManager().registerEvents(fakeHitCheck, this);
             getLogger().info("FakeHit decoy check enabled.");
@@ -369,7 +417,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
-                && wallHitCheck == null && fakeHitCheck == null
+                && wallHitCheck == null && reachCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
@@ -533,6 +581,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (wallHitCheck != null) {
             wallHitCheck.clear();
         }
+        if (reachCheck != null) {
+            reachCheck.clear();
+        }
         if (fakeHitCheck != null) {
             fakeHitCheck.clear();
         }
@@ -553,6 +604,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         noWebCheck = null;
         noSlowCheck = null;
         wallHitCheck = null;
+        reachCheck = null;
         fakeHitCheck = null;
         aimACheck = null;
         aimBCheck = null;

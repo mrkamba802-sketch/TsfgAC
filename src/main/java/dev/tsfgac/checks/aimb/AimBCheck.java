@@ -7,12 +7,12 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -23,6 +23,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -141,22 +142,22 @@ public final class AimBCheck implements PacketCheck, Listener {
         }
 
         long attackNanos = System.nanoTime();
-        List<AimBMath.RotationSample> snapshot;
+        int targetEntityId = packet.getEntityId();
         synchronized (state) {
             pruneSamples(state, attackNanos);
             if (state.samples.size() < minimumSamples + 1) {
                 return;
             }
-            snapshot = new ArrayList<>(state.samples);
-        }
 
-        int targetEntityId = packet.getEntityId();
-        plugin.getServer().getScheduler().runTask(
-                plugin,
-                () -> evaluateAttack(
-                        playerId, state, targetEntityId, snapshot, attackNanos
-                )
-        );
+            state.pendingAttacks.addLast(new PendingAimAttack(
+                    targetEntityId,
+                    new ArrayList<>(state.samples),
+                    attackNanos
+            ));
+            while (state.pendingAttacks.size() > 8) {
+                state.pendingAttacks.removeFirst();
+            }
+        }
     }
 
     private void handleRotationPacket(PacketReceiveEvent event) {
@@ -211,26 +212,59 @@ public final class AimBCheck implements PacketCheck, Listener {
         }
     }
 
-    private void evaluateAttack(
-            UUID playerId,
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player player)
+                || !(event.getEntity() instanceof LivingEntity target)
+                || event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                || target.getUniqueId().equals(player.getUniqueId())) {
+            return;
+        }
+
+        AimState state = states.get(player.getUniqueId());
+        if (state == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        PendingAimAttack pending = null;
+        synchronized (state) {
+            Iterator<PendingAimAttack> iterator = state.pendingAttacks.iterator();
+            while (iterator.hasNext()) {
+                PendingAimAttack candidate = iterator.next();
+                if (now < candidate.attackNanos()
+                        || now - candidate.attackNanos() > 1_000_000_000L) {
+                    iterator.remove();
+                    continue;
+                }
+                if (candidate.targetEntityId() == target.getEntityId()) {
+                    pending = candidate;
+                    iterator.remove();
+                    break;
+                }
+            }
+        }
+
+        if (pending != null && evaluateAttack(
+                player, target, state, pending.samples(), pending.attackNanos()
+        )) {
+            event.setCancelled(true);
+        }
+    }
+
+    private boolean evaluateAttack(
+            Player player,
+            LivingEntity target,
             AimState state,
-            int targetEntityId,
             List<AimBMath.RotationSample> samples,
             long attackNanos
     ) {
+        UUID playerId = player.getUniqueId();
         if (states.get(playerId) != state
-                || samples.size() < minimumSamples + 1) {
-            return;
-        }
-
-        Player player = plugin.getServer().getPlayer(playerId);
-        if (player == null || !player.isOnline()) {
-            return;
-        }
-
-        Entity target = findEntity(player.getWorld(), targetEntityId);
-        if (!(target instanceof LivingEntity) || target.getUniqueId().equals(playerId)) {
-            return;
+                || samples.size() < minimumSamples + 1
+                || target.getUniqueId().equals(playerId)
+                || !player.getWorld().equals(target.getWorld())) {
+            return false;
         }
 
         Location eye = player.getEyeLocation();
@@ -241,7 +275,7 @@ public final class AimBCheck implements PacketCheck, Listener {
         double distanceSquared = dx * dx + dy * dy + dz * dz;
         if (distanceSquared < 0.25
                 || distanceSquared > maximumTargetDistanceSquared) {
-            return;
+            return false;
         }
 
         double horizontalDistance = Math.hypot(dx, dz);
@@ -269,7 +303,7 @@ public final class AimBCheck implements PacketCheck, Listener {
                 || metrics.directionConsistency() < minimumDirectionConsistency
                 || beforeError - afterError < minimumImprovement
                 || afterError > maximumFinalError) {
-            return;
+            return false;
         }
 
         boolean confirmed = false;
@@ -277,7 +311,7 @@ public final class AimBCheck implements PacketCheck, Listener {
         int distinctTargets = 0;
         synchronized (state) {
             if (states.get(playerId) != state) {
-                return;
+                return false;
             }
 
             while (!state.events.isEmpty()
@@ -289,7 +323,7 @@ public final class AimBCheck implements PacketCheck, Listener {
             if (state.lastEvidenceNanos == 0L
                     || attackNanos - state.lastEvidenceNanos
                     >= minimumEventIntervalNanos) {
-                state.events.addLast(new AimEvent(attackNanos, targetEntityId));
+                state.events.addLast(new AimEvent(attackNanos, target.getEntityId()));
                 state.lastEvidenceNanos = attackNanos;
             }
 
@@ -326,16 +360,13 @@ public final class AimBCheck implements PacketCheck, Listener {
 
         if (confirmed) {
             alerts.recordViolation(player, checkName);
-        }
-    }
-
-    private Entity findEntity(World world, int entityId) {
-        for (Entity entity : world.getEntities()) {
-            if (entity.getEntityId() == entityId) {
-                return entity;
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " result=attack-cancelled");
             }
         }
-        return null;
+        return confirmed;
     }
 
     private void pruneSamples(AimState state, long now) {
@@ -405,10 +436,18 @@ public final class AimBCheck implements PacketCheck, Listener {
     private record AimEvent(long timestampNanos, int targetEntityId) {
     }
 
+    private record PendingAimAttack(
+            int targetEntityId,
+            List<AimBMath.RotationSample> samples,
+            long attackNanos
+    ) {
+    }
+
     private static final class AimState {
         private final ArrayDeque<AimBMath.RotationSample> samples =
                 new ArrayDeque<>();
         private final ArrayDeque<AimEvent> events = new ArrayDeque<>();
+        private final ArrayDeque<PendingAimAttack> pendingAttacks = new ArrayDeque<>();
 
         private boolean hasRotation;
         private float lastYaw;
