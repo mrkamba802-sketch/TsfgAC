@@ -73,6 +73,18 @@ class AimAiMathTest {
     }
 
     @Test
+    void doesNotInferAccelerationAcrossLongPacketGap() {
+        List<AimAiMath.RotationSample> samples = List.of(
+                new AimAiMath.RotationSample(0.0f, 0.0f, 1_000_000_000L),
+                new AimAiMath.RotationSample(5.0f, 0.0f, 1_050_000_000L),
+                new AimAiMath.RotationSample(10.0f, 0.0f, 1_450_000_000L),
+                new AimAiMath.RotationSample(20.0f, 0.0f, 1_500_000_000L)
+        );
+        double[] features = AimAiMath.extractFeatures(samples, 20.0, 0.0);
+        assertEquals(0.0, features[10], 0.0001);
+    }
+
+    @Test
     void includesMotionAndTrackingFeaturesForRepeatedPvpTarget() {
         long time = 1_000_000_000L;
         List<AimAiMath.RotationSample> samples = List.of(

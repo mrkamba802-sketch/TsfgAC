@@ -1037,7 +1037,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§f/cwguard start cheat <игрок> §8— сбор примеров с меткой CHEAT");
         sender.sendMessage("§f/cwguard start legit <игрок> §8— сбор примеров с меткой LEGIT");
         sender.sendMessage("§f/cwguard stop <игрок> §8— отменить текущую сессию");
-        sender.sendMessage("§7Считаются успешные прямые удары игрока по сущностям.");
+        sender.sendMessage("§7Считаются только успешные PvP-удары игрока по другому игроку.");
         sender.sendMessage("§7Команды обучения и info требуют право §fcwguard.admin§7.");
         sender.sendMessage("§8§m--------------------------------------");
     }
@@ -1079,6 +1079,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§7Модель: " + (stats.modelReady()
                 ? "§aГОТОВА §8(классификация включена)"
                 : "§eЕЩЁ НЕ ГОТОВА §8(нужны обе выборки)"));
+        sender.sendMessage("§7Режим данных: §fPvP §8| §7Признаки: §f16 §8(повороты, тайминги, сопровождение цели)");
 
         if (stats.activeSessions().isEmpty()) {
             sender.sendMessage("§7Активные сессии: §8нет");

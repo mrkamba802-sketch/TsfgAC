@@ -545,7 +545,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
         sendToTrainingAudience(session, "&a[Aim AI] &7Training started for &f"
                 + target.getName() + " &7| Label: &f" + label.name()
-                + " &7| Required successful melee hits: &f" + requiredHits);
+                + " &7| Required successful PvP melee hits: &f" + requiredHits);
         target.sendMessage(ChatColor.translateAlternateColorCodes('&',
                 "&e[CWguard] &7Your successful player-vs-player melee hits are being sampled for Aim AI training."));
         return true;

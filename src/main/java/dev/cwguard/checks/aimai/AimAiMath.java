@@ -41,6 +41,7 @@ final class AimAiMath {
 
         List<Double> angularSpeeds = new ArrayList<>();
         List<Double> packetIntervalsMillis = new ArrayList<>();
+        List<Long> angularSpeedTimestamps = new ArrayList<>();
 
         for (int i = 1; i < samples.size(); i++) {
             RotationSample previous = samples.get(i - 1);
@@ -72,6 +73,7 @@ final class AimAiMath {
                 if (Double.isFinite(speed)) {
                     angularSpeeds.add(Math.min(7200.0, speed));
                     packetIntervalsMillis.add(intervalNanos / 1_000_000.0);
+                    angularSpeedTimestamps.add(current.timestampNanos());
                 }
             }
         }
@@ -89,7 +91,7 @@ final class AimAiMath {
         double maximumAngularSpeed = maximum(angularSpeeds);
         double speedCoefficientOfVariation = coefficientOfVariation(angularSpeeds);
         double meanAbsoluteAngularAcceleration = meanAbsoluteAcceleration(
-                angularSpeeds, packetIntervalsMillis);
+                angularSpeeds, angularSpeedTimestamps);
         double averagePacketInterval = mean(packetIntervalsMillis);
 
         return new double[]{
@@ -148,18 +150,19 @@ final class AimAiMath {
     }
 
     private static double meanAbsoluteAcceleration(List<Double> speeds,
-                                                   List<Double> intervalsMillis) {
-        if (speeds.size() < 2 || speeds.size() != intervalsMillis.size()) {
+                                                   List<Long> timestampsNanos) {
+        if (speeds.size() < 2 || speeds.size() != timestampsNanos.size()) {
             return 0.0;
         }
         double sum = 0.0;
         int count = 0;
         for (int i = 1; i < speeds.size(); i++) {
-            double elapsedSeconds = (intervalsMillis.get(i - 1)
-                    + intervalsMillis.get(i)) / 2000.0;
-            if (elapsedSeconds <= 0.0) {
+            long elapsedNanos = timestampsNanos.get(i) - timestampsNanos.get(i - 1);
+            // Do not infer acceleration across a long network/packet gap.
+            if (elapsedNanos <= 0L || elapsedNanos > 250_000_000L) {
                 continue;
             }
+            double elapsedSeconds = elapsedNanos / 1_000_000_000.0;
             double acceleration = Math.abs(speeds.get(i) - speeds.get(i - 1))
                     / elapsedSeconds;
             if (Double.isFinite(acceleration)) {
