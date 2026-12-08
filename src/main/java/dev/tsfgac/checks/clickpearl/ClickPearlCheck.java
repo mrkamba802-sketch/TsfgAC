@@ -254,15 +254,15 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return true;
         }
 
-        Optional<Map<Integer, Optional<com.github.retrooper.packetevents.protocol.item.ItemStack>>> changedSlots =
+        Optional<Map<Integer, com.github.retrooper.packetevents.protocol.item.ItemStack>> changedSlots =
                 click.getSlots();
         if (changedSlots.isEmpty()) {
             return false;
         }
 
-        for (Optional<com.github.retrooper.packetevents.protocol.item.ItemStack> stack
+        for (com.github.retrooper.packetevents.protocol.item.ItemStack stack
                 : changedSlots.get().values()) {
-            if (stack != null && stack.isPresent() && isPacketPearl(stack.get())) {
+            if (isPacketPearl(stack)) {
                 return true;
             }
         }
@@ -339,7 +339,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
 
         boolean touchesPearl = event.getOldCursor() != null && isPearl(event.getOldCursor());
         if (!touchesPearl) {
-            touchesPearl = event.getNewItems().values().stream().anyMatch(this::isPearl);
+            touchesPearl = event.getNewItems().values().stream().anyMatch(ClickPearlCheck::isPearl);
         }
         if (touchesPearl) {
             markPearlInventoryAction(player, event.getView().getTopInventory().getSize(), -1);
