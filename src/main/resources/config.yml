@@ -320,12 +320,14 @@ checks:
     # Evaluate movement along the server-applied knockback direction.
     # Resistance attributes from armor/equipment are included in Paper's event.
     minimum-horizontal-impulse: 0.12
-    sample-ticks: 4
+    sample-ticks: 2
     expected-displacement-multiplier: 1.25
-    # Require extremely low directional response and repeated evidence.
-    minimum-response-ratio: 0.12
-    required-suspicious-events: 3
-    evidence-window-ms: 8000
+    # Samples with prior momentum directly opposing the hit are inconclusive.
+    minimum-opposing-initial-speed: 0.06
+    # Require an almost absent response across more repeated hits.
+    minimum-response-ratio: 0.04
+    required-suspicious-events: 5
+    evidence-window-ms: 12000
     debug:
       enabled: false
 

@@ -29,6 +29,34 @@ class VelocityMathTest {
     }
 
     @Test
+    void initialVelocityAgainstImpulseMakesSampleInconclusive() {
+        assertTrue(VelocityMath.hasOpposingInitialVelocity(
+                -0.20, 0.0, 1.0, 0.0, 0.06
+        ));
+    }
+
+    @Test
+    void initialVelocityAlongImpulseDoesNotMakeSampleInconclusive() {
+        assertFalse(VelocityMath.hasOpposingInitialVelocity(
+                0.20, 0.0, 1.0, 0.0, 0.06
+        ));
+    }
+
+    @Test
+    void perpendicularInitialVelocityDoesNotMakeSampleInconclusive() {
+        assertFalse(VelocityMath.hasOpposingInitialVelocity(
+                0.0, 0.20, 1.0, 0.0, 0.06
+        ));
+    }
+
+    @Test
+    void tinyOpposingVelocityBelowToleranceIsNotSkipped() {
+        assertFalse(VelocityMath.hasOpposingInitialVelocity(
+                -0.04, 0.0, 1.0, 0.0, 0.06
+        ));
+    }
+
+    @Test
     void invalidExpectedDistanceIsInconclusive() {
         assertTrue(Double.isInfinite(VelocityMath.projectedResponseRatio(
                 1.0, 0.0, 1.0, 0.0, 0.0

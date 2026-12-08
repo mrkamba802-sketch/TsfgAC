@@ -14,7 +14,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
-- Velocity compares post-knockback movement with Paper's applied impulse, uses the player's effective knockback-resistance attribute, and is alert-only.
+- Velocity compares the first two ticks of movement with Paper's knockback impulse, skips hits opposed by existing momentum, and requires five repeated near-zero responses before an alert; it is alert-only.
 - ClickPearl blocks main-hand pearl use immediately after a transient hotbar/inventory swap; normal use from a stable selected slot and offhand use are allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 - Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
@@ -107,7 +107,11 @@ Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series
 
 Aim-B checks the recent camera-rotation path only when the player attacks a living target. It compares angular speed between rotation packets, direction consistency, and whether the camera converged toward the attacked target. A single smooth turn is not enough: the default requires four suspicious attack-synchronised observations in a ten-second evidence window. This is an experimental heuristic; ordinary players can track smoothly too, so validate its thresholds on a staging server before using alerts for staff decisions or any punishment.
 
-### NoSlow
+### Velocity
+
+Velocity is a conservative, alert-only AntiKnockback heuristic. It evaluates only the first two server ticks after a meaningful knockback and skips samples when the player already had significant horizontal momentum directly opposing the incoming impulse. It requires five near-zero directional responses in a 12-second window, and a block collision on the impulse path makes the sample inconclusive. The event-provided impulse already reflects relevant knockback calculations; the check does not assume that every hit produces identical displacement. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
+
+## NoSlow
 
 NoSlow samples horizontal movement once per server tick while the player has an active item. It compares observed movement with friction-decayed momentum plus a small item-use acceleration allowance. The effective `MOVEMENT_SPEED` attribute includes active Speed potion modifiers and other legitimate attribute changes. Sprinting and airborne/jump movement receive small configurable multipliers. Ice, packed ice, frosted ice, and blue ice use their own slipperiness in the momentum model rather than disabling the check. Server velocity events (such as knockback or explosion impulses) seed a finite, friction-decayed motion model; they do not grant a blanket bypass. A violation requires consistent excess movement over multiple ticks and only sends a staff alert.
 

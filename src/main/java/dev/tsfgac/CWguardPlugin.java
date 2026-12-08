@@ -290,11 +290,12 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             velocityConfig.set("enabled", true);
             velocityConfig.set("check-name", "Velocity");
             velocityConfig.set("minimum-horizontal-impulse", 0.12);
-            velocityConfig.set("sample-ticks", 4);
+            velocityConfig.set("sample-ticks", 2);
             velocityConfig.set("expected-displacement-multiplier", 1.25);
-            velocityConfig.set("minimum-response-ratio", 0.12);
-            velocityConfig.set("required-suspicious-events", 3);
-            velocityConfig.set("evidence-window-ms", 8000);
+            velocityConfig.set("minimum-opposing-initial-speed", 0.06);
+            velocityConfig.set("minimum-response-ratio", 0.04);
+            velocityConfig.set("required-suspicious-events", 5);
+            velocityConfig.set("evidence-window-ms", 12000);
             velocityConfig.set("debug.enabled", false);
         }
         if (!velocityConfig.contains("minimum-horizontal-impulse")) {
@@ -302,23 +303,45 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("sample-ticks")) {
-            velocityConfig.set("sample-ticks", 4);
+            velocityConfig.set("sample-ticks", 2);
+            velocityConfigChanged = true;
+        }
+        // Migrate built-in defaults that were too sensitive to player input
+        // during the old four-tick displacement window.
+        if (velocityConfig.getInt("sample-ticks", 2) == 4) {
+            velocityConfig.set("sample-ticks", 2);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("expected-displacement-multiplier")) {
             velocityConfig.set("expected-displacement-multiplier", 1.25);
             velocityConfigChanged = true;
         }
+        if (!velocityConfig.contains("minimum-opposing-initial-speed")) {
+            velocityConfig.set("minimum-opposing-initial-speed", 0.06);
+            velocityConfigChanged = true;
+        }
         if (!velocityConfig.contains("minimum-response-ratio")) {
-            velocityConfig.set("minimum-response-ratio", 0.12);
+            velocityConfig.set("minimum-response-ratio", 0.04);
+            velocityConfigChanged = true;
+        }
+        if (Math.abs(velocityConfig.getDouble("minimum-response-ratio", 0.04) - 0.12) < 0.000001) {
+            velocityConfig.set("minimum-response-ratio", 0.04);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("required-suspicious-events")) {
-            velocityConfig.set("required-suspicious-events", 3);
+            velocityConfig.set("required-suspicious-events", 5);
+            velocityConfigChanged = true;
+        }
+        if (velocityConfig.getInt("required-suspicious-events", 5) == 3) {
+            velocityConfig.set("required-suspicious-events", 5);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("evidence-window-ms")) {
-            velocityConfig.set("evidence-window-ms", 8000);
+            velocityConfig.set("evidence-window-ms", 12000);
+            velocityConfigChanged = true;
+        }
+        if (velocityConfig.getLong("evidence-window-ms", 12000L) == 8000L) {
+            velocityConfig.set("evidence-window-ms", 12000);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("debug.enabled")) {

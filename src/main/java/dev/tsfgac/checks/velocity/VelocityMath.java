@@ -10,6 +10,37 @@ public final class VelocityMath {
     }
 
     /**
+     * Returns true when the player was already moving meaningfully against
+     * the incoming impulse before the knockback event. Such samples are
+     * inconclusive because existing momentum can legitimately counteract
+     * part of the resulting displacement.
+     */
+    public static boolean hasOpposingInitialVelocity(
+            double velocityX,
+            double velocityZ,
+            double directionX,
+            double directionZ,
+            double minimumOpposingSpeed
+    ) {
+        if (!Double.isFinite(velocityX)
+                || !Double.isFinite(velocityZ)
+                || !Double.isFinite(directionX)
+                || !Double.isFinite(directionZ)
+                || !Double.isFinite(minimumOpposingSpeed)) {
+            return false;
+        }
+
+        double directionLength = Math.hypot(directionX, directionZ);
+        if (directionLength <= 0.0) {
+            return false;
+        }
+
+        double projectedVelocity = velocityX * (directionX / directionLength)
+                + velocityZ * (directionZ / directionLength);
+        return projectedVelocity < -Math.max(0.0, minimumOpposingSpeed);
+    }
+
+    /**
      * Returns displacement projected onto the impulse direction, divided by
      * the expected projected displacement. A non-finite or non-positive
      * expected distance is inconclusive and returns positive infinity.

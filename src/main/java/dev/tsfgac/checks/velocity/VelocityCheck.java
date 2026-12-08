@@ -39,6 +39,7 @@ public final class VelocityCheck implements Listener {
     private final String checkName;
     private final double minimumHorizontalImpulse;
     private final double expectedDisplacementMultiplier;
+    private final double minimumOpposingInitialSpeed;
     private final double minimumResponseRatio;
     private final int sampleTicks;
     private final int requiredSuspiciousEvents;
@@ -63,15 +64,20 @@ public final class VelocityCheck implements Listener {
         this.expectedDisplacementMultiplier = bounded(
                 config, "expected-displacement-multiplier", 1.25, 0.5, 3.0
         );
-        this.minimumResponseRatio = bounded(
-                config, "minimum-response-ratio", 0.12, 0.02, 0.50
+        this.minimumOpposingInitialSpeed = bounded(
+                config, "minimum-opposing-initial-speed", 0.06, 0.0, 0.5
         );
-        this.sampleTicks = clamp(config.getInt("sample-ticks", 4), 3, 8);
+        this.minimumResponseRatio = bounded(
+                config, "minimum-response-ratio", 0.04, 0.01, 0.50
+        );
+        // A short window sees the initial knockback before sustained player
+        // input has much time to counter-steer it.
+        this.sampleTicks = clamp(config.getInt("sample-ticks", 2), 2, 6);
         this.requiredSuspiciousEvents = clamp(
-                config.getInt("required-suspicious-events", 3), 2, 10
+                config.getInt("required-suspicious-events", 5), 3, 12
         );
         this.evidenceWindowNanos = clamp(
-                config.getLong("evidence-window-ms", 8000L), 2000L, 30_000L
+                config.getLong("evidence-window-ms", 12000L), 3000L, 30_000L
         ) * 1_000_000L;
 
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
@@ -99,6 +105,22 @@ public final class VelocityCheck implements Listener {
             return;
         }
 
+        Vector initialVelocity = player.getVelocity();
+        if (VelocityMath.hasOpposingInitialVelocity(
+                initialVelocity.getX(),
+                initialVelocity.getZ(),
+                impulseX / impulse,
+                impulseZ / impulse,
+                minimumOpposingInitialSpeed
+        )) {
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " skipped=incoming-opposed-by-existing-momentum");
+            }
+            return;
+        }
+
         AttributeInstance resistanceAttribute =
                 player.getAttribute(Attribute.KNOCKBACK_RESISTANCE);
         double resistance = resistanceAttribute == null
@@ -112,6 +134,8 @@ public final class VelocityCheck implements Listener {
                 impulseX / impulse,
                 impulseZ / impulse,
                 impulse,
+                initialVelocity.getX(),
+                initialVelocity.getZ(),
                 resistance,
                 event.getCause().name(),
                 player.getWorld().getUID()
@@ -175,6 +199,7 @@ public final class VelocityCheck implements Listener {
                     + " check=" + checkName
                     + " cause=" + sample.cause
                     + " impulse=" + round(sample.impulse)
+                    + " initialVelocity=" + round(Math.hypot(sample.initialVelocityX, sample.initialVelocityZ))
                     + " projected=" + round(deltaX * sample.directionX + deltaZ * sample.directionZ)
                     + " response=" + round(responseRatio * 100.0) + "%"
                     + " resistance=" + round(sample.resistance));
@@ -357,6 +382,8 @@ public final class VelocityCheck implements Listener {
         private final double directionX;
         private final double directionZ;
         private final double impulse;
+        private final double initialVelocityX;
+        private final double initialVelocityZ;
         private final double resistance;
         private final String cause;
         private final UUID worldId;
@@ -368,6 +395,8 @@ public final class VelocityCheck implements Listener {
                 double directionX,
                 double directionZ,
                 double impulse,
+                double initialVelocityX,
+                double initialVelocityZ,
                 double resistance,
                 String cause,
                 UUID worldId
@@ -376,6 +405,8 @@ public final class VelocityCheck implements Listener {
             this.directionX = directionX;
             this.directionZ = directionZ;
             this.impulse = impulse;
+            this.initialVelocityX = initialVelocityX;
+            this.initialVelocityZ = initialVelocityZ;
             this.resistance = resistance;
             this.cause = cause;
             this.worldId = worldId;
