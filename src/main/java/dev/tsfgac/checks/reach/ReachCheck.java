@@ -7,11 +7,10 @@ import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -64,11 +63,13 @@ public final class ReachCheck implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onEntityDamage(EntityDamageByEntityEvent event) {
-        if (!(event.getDamager() instanceof Player attacker)
-                || !(event.getEntity() instanceof LivingEntity target)
-                || event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
-                || target == attacker
+    public void onPrePlayerAttack(PrePlayerAttackEntityEvent event) {
+        if (!event.willAttack()
+                || !(event.getAttacked() instanceof LivingEntity target)) {
+            return;
+        }
+        Player attacker = event.getPlayer();
+        if (target == attacker
                 || attacker.isDead()
                 || target.isDead()
                 || !attacker.getWorld().equals(target.getWorld())

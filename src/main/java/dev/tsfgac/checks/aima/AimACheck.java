@@ -10,9 +10,8 @@ import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import org.bukkit.event.EventHandler;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -300,11 +299,13 @@ public final class AimACheck implements PacketCheck, Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onEntityDamage(EntityDamageByEntityEvent event) {
-        if (!(event.getDamager() instanceof Player player)
-                || !(event.getEntity() instanceof LivingEntity target)
-                || event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
-                || target.getUniqueId().equals(player.getUniqueId())) {
+    public void onPrePlayerAttack(PrePlayerAttackEntityEvent event) {
+        if (!event.willAttack()
+                || !(event.getAttacked() instanceof LivingEntity target)) {
+            return;
+        }
+        Player player = event.getPlayer();
+        if (target.getUniqueId().equals(player.getUniqueId())) {
             return;
         }
 
