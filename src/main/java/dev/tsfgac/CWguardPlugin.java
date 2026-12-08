@@ -780,9 +780,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 sender.sendMessage("§7Размечается стиль боя указанного игрока; целями его ударов могут быть любые сущности.");
                 return true;
             }
-            AimAiCheck.TrainingLabel label = args[1].equalsIgnoreCase("cheat")
+            AimAiCheck.TrainingLabel trainingLabel = args[1].equalsIgnoreCase("cheat")
                     ? AimAiCheck.TrainingLabel.CHEAT : AimAiCheck.TrainingLabel.LEGIT;
-            if (!aimAiCheck.startTraining(target, label, sender)) {
+            if (!aimAiCheck.startTraining(target, trainingLabel, sender)) {
                 sender.sendMessage("§cДля §f" + target.getName()
                         + " §cуже идёт обучающая сессия Aim AI.");
             }
