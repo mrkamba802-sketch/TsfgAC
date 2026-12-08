@@ -72,7 +72,7 @@ public final class InvHitCheck implements PacketCheck, Listener {
         if (playerId == null) {
             return;
         }
-        PacketType type = event.getPacketType();
+        PacketTypeCommon type = event.getPacketType();
         if (type == PacketType.Play.Client.CLICK_WINDOW) {
             WrapperPlayClientClickWindow packet = new WrapperPlayClientClickWindow(event);
             session(playerId).windows.onClientClick(packet.getWindowId());
