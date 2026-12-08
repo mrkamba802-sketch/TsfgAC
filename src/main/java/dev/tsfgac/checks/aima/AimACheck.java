@@ -76,13 +76,13 @@ public final class AimACheck implements PacketCheck, Listener {
         ConfigurationSection gcd = config.getConfigurationSection("gcd");
         this.gcdEnabled = bool(gcd, "enabled", true);
         this.gcdMinimumSamples = clamp(
-                integer(gcd, "minimum-samples", 48), 24, MAX_ROTATION_SAMPLES
+                integer(gcd, "minimum-samples", 36), 24, MAX_ROTATION_SAMPLES
         );
         this.gcdEvaluateEverySamples = clamp(
-                integer(gcd, "evaluate-every-samples", 16), 4, 64
+                integer(gcd, "evaluate-every-samples", 8), 4, 64
         );
         this.gcdRequiredFailedWindows = clamp(
-                integer(gcd, "required-failed-windows", 3), 2, 8
+                integer(gcd, "required-failed-windows", 2), 2, 8
         );
         this.gcdMinimumFitRatio = clamp(
                 decimal(gcd, "minimum-fit-ratio", 0.78), 0.30, 0.99
@@ -432,7 +432,7 @@ public final class AimACheck implements PacketCheck, Listener {
                 return;
             }
 
-            alerts.recordViolation(player, checkName);
+            alerts.recordViolation(player, checkName + " (" + subcheck + ")");
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName

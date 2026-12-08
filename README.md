@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `FakeHit`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `FakeHit`, `Aim-A`, `Aim-B`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -15,7 +15,8 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
-- Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis. Both use the normal `AlertManager` and are alert-only signals.
+- Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis; their alert counters are separate.
+- Aim-B analyses recent camera turns at attack time and looks for repeated, unusually even angular speed and direction while converging on a living target. It is an alert-only heuristic.
 
 ## Dependencies
 
@@ -29,7 +30,7 @@ Requirements: JDK 21+ and Maven 3.9+.
 mvn clean verify
 ```
 
-The plugin JAR is created under `target/CWguard-1.2.0.jar`.
+The plugin JAR is created under `target/CWguard-1.3.0.jar`.
 
 ## Installation
 
@@ -62,12 +63,12 @@ The command creates one visible client-only bot for the command sender. It follo
 Default:
 
 ```
-&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})
+&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}
 ```
 
 Placeholders:
 - `{player}` — player name
-- `{check}` — check name
+- `{check}` — check name (including Aim-A subcheck where applicable)
 - `{violations}` — current count for this player/check
 
 Each occurrence is delivered separately in order. With the default 3-second interval, x1 is immediate, x2 follows after 3 seconds, x3 after another 3 seconds, and so on. The queue is per player + check.
@@ -92,7 +93,11 @@ NoWeb measures the swept player bounding box between server movement events, so 
 
 ### Aim-A
 
-Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series of yaw/pitch deltas fits a plausible vanilla mouse sensitivity quantum and requires repeated low-fit windows before flagging. SNAP looks for repeated large single-packet turns followed shortly by attacks that land very close to a real living target; it requires multiple events and distinct targets. Neither subcheck bans or punishes players, and both share the existing `Aim-A` violation counter and alert format. These are heuristics and must be tuned with ordinary players, different input devices, latency, and aim-assist test clients before being used for punishments.
+Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series of yaw/pitch deltas fits a plausible vanilla mouse sensitivity quantum. Its defaults now evaluate from 36 samples, every 8 new samples, and flag after two consecutive low-fit windows. SNAP looks for repeated large turns followed shortly by attacks that land very close to a real living target; it requires multiple events and distinct targets. GCD and SNAP use separate alert counters and appear as `Aim-A (GCD)` and `Aim-A (SNAP)`. They are alert-only heuristics and need calibration with ordinary players, different input devices, latency, and aim-assist test clients before any punishment is considered.
+
+### Aim-B
+
+Aim-B checks the recent camera-rotation path only when the player attacks a living target. It compares angular speed between rotation packets, direction consistency, and whether the camera converged toward the attacked target. A single smooth turn is not enough: the default requires four suspicious attack-synchronised observations in a ten-second evidence window. This is an experimental heuristic; ordinary players can track smoothly too, so validate its thresholds on a staging server before using alerts for staff decisions or any punishment.
 
 ### NoSlow
 

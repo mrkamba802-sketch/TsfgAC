@@ -4,6 +4,7 @@ import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.fakehit.FakeHitCheck;
 import dev.tsfgac.checks.aima.AimACheck;
+import dev.tsfgac.checks.aimb.AimBCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
@@ -24,6 +25,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
     private static final Pattern BOT_DURATION_PATTERN = Pattern.compile("^(\\d+)([smh])$", Pattern.CASE_INSENSITIVE);
     private static final long MAX_MANUAL_BOT_DURATION_SECONDS = 7L * 24L * 60L * 60L;
+    private static final String ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
+    private static final String LEGACY_ALERT_FORMAT = "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})";
 
     private AlertManager alertManager;
     private AirStuckCheck airStuckCheck;
@@ -33,6 +36,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private WallHitCheck wallHitCheck;
     private FakeHitCheck fakeHitCheck;
     private AimACheck aimACheck;
+    private AimBCheck aimBCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -49,14 +53,17 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             alertConfig = getConfig().createSection("alerts");
         }
 
+        String configuredAlertFormat = alertConfig.getString("format");
+        if (configuredAlertFormat == null || configuredAlertFormat.equals(LEGACY_ALERT_FORMAT)) {
+            alertConfig.set("format", ALERT_FORMAT);
+            saveConfig();
+        }
+
         alertManager = new AlertManager(
                 this,
                 alertConfig.getBoolean("enabled", true),
                 alertConfig.getString("permission", "cwguard.alerts"),
-                alertConfig.getString(
-                        "format",
-                        "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
-                ),
+                alertConfig.getString("format", ALERT_FORMAT),
                 alertConfig.getBoolean("send-to-console", true),
                 Math.max(0.0, alertConfig.getDouble("cooldown-seconds", 3.0))
         );
@@ -179,9 +186,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimAConfig.set("enabled", true);
             aimAConfig.set("check-name", "Aim-A");
             aimAConfig.set("gcd.enabled", true);
-            aimAConfig.set("gcd.minimum-samples", 48);
-            aimAConfig.set("gcd.evaluate-every-samples", 16);
-            aimAConfig.set("gcd.required-failed-windows", 3);
+            aimAConfig.set("gcd.minimum-samples", 36);
+            aimAConfig.set("gcd.evaluate-every-samples", 8);
+            aimAConfig.set("gcd.required-failed-windows", 2);
             aimAConfig.set("gcd.minimum-fit-ratio", 0.78);
             aimAConfig.set("snap.enabled", true);
             aimAConfig.set("snap.minimum-angle", 35.0);
@@ -194,11 +201,49 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimAConfig.set("snap.minimum-improvement", 15.0);
             aimAConfig.set("debug.enabled", false);
         }
+        // Upgrade only the built-in GCD defaults; preserve server-specific thresholds.
+        if (aimAConfig.getInt("gcd.minimum-samples", 36) == 48) {
+            aimAConfig.set("gcd.minimum-samples", 36);
+            aimAConfigChanged = true;
+        }
+        if (aimAConfig.getInt("gcd.evaluate-every-samples", 8) == 16) {
+            aimAConfig.set("gcd.evaluate-every-samples", 8);
+            aimAConfigChanged = true;
+        }
+        if (aimAConfig.getInt("gcd.required-failed-windows", 2) == 3) {
+            aimAConfig.set("gcd.required-failed-windows", 2);
+            aimAConfigChanged = true;
+        }
         if (aimAConfigChanged) {
             saveConfig();
         }
         if (aimAConfig.getBoolean("enabled", true)) {
             aimACheck = new AimACheck(this, aimAConfig, alertManager);
+        }
+
+        ConfigurationSection aimBConfig = checksConfig.getConfigurationSection("aim-b");
+        if (aimBConfig == null) {
+            aimBConfig = checksConfig.createSection("aim-b");
+            aimBConfig.set("enabled", true);
+            aimBConfig.set("check-name", "Aim-B");
+            aimBConfig.set("analysis-window-ms", 1200);
+            aimBConfig.set("minimum-window-ms", 350);
+            aimBConfig.set("minimum-samples", 10);
+            aimBConfig.set("minimum-total-rotation", 5.0);
+            aimBConfig.set("maximum-angular-speed-cv", 0.28);
+            aimBConfig.set("minimum-direction-consistency", 0.94);
+            aimBConfig.set("minimum-improvement", 5.0);
+            aimBConfig.set("maximum-final-error", 10.0);
+            aimBConfig.set("maximum-target-distance", 6.0);
+            aimBConfig.set("evidence-window-ms", 10000);
+            aimBConfig.set("required-events", 4);
+            aimBConfig.set("minimum-distinct-targets", 1);
+            aimBConfig.set("minimum-event-interval-ms", 300);
+            aimBConfig.set("debug.enabled", false);
+            saveConfig();
+        }
+        if (aimBConfig.getBoolean("enabled", true)) {
+            aimBCheck = new AimBCheck(this, aimBConfig, alertManager);
         }
 
         if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
@@ -208,7 +253,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             );
         }
 
-        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null || aimACheck != null) {
+        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null || aimACheck != null || aimBCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -227,6 +272,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (aimACheck != null) {
                 packetCheckManager.registerCheck(aimACheck);
                 getLogger().info("Aim-A packet check enabled.");
+            }
+            if (aimBCheck != null) {
+                packetCheckManager.registerCheck(aimBCheck);
+                getLogger().info("Aim-B packet check enabled.");
             }
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);
@@ -259,9 +308,15 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("Aim-A rotation check enabled.");
         }
 
+        if (aimBCheck != null) {
+            getServer().getPluginManager().registerEvents(aimBCheck, this);
+            getLogger().info("Aim-B smooth-rotation check enabled.");
+        }
+
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
-                && wallHitCheck == null && fakeHitCheck == null && aimACheck == null) {
+                && wallHitCheck == null && fakeHitCheck == null
+                && aimACheck == null && aimBCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -396,6 +451,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (aimACheck != null) {
             aimACheck.clear();
         }
+        if (aimBCheck != null) {
+            aimBCheck.clear();
+        }
         if (alertManager != null) {
             alertManager.clear();
         }
@@ -409,6 +467,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         wallHitCheck = null;
         fakeHitCheck = null;
         aimACheck = null;
+        aimBCheck = null;
         packetCheckManager = null;
         packetEventsHook = null;
     }

@@ -48,7 +48,7 @@ public final class AlertManager implements Listener {
         this.enabled = enabled;
         this.permission = permission == null ? "" : permission.trim();
         this.format = format == null || format.isBlank()
-                ? "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
+                ? "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
                 : format;
         this.sendToConsole = sendToConsole;
         this.cooldownNanos = (long) (Math.max(0.0, cooldownSeconds) * 1_000_000_000L);

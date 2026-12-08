@@ -14,7 +14,7 @@ alerts:
   # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
   cooldown-seconds: 3.0
   # Supported placeholders: {player}, {check}, {violations}
-  format: "&bCWAC &8» &f{player} &7failed &b{check} &8(x{violations})"
+  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
 
 checks:
   air-stuck:
@@ -288,9 +288,9 @@ checks:
     # A low fit is a suspicion signal, not standalone proof of aim assistance.
     gcd:
       enabled: true
-      minimum-samples: 48
-      evaluate-every-samples: 16
-      required-failed-windows: 3
+      minimum-samples: 36
+      evaluate-every-samples: 8
+      required-failed-windows: 2
       minimum-fit-ratio: 0.78
 
     # SNAP requires a large one-packet turn followed by an attack that lands
@@ -306,6 +306,30 @@ checks:
       minimum-pre-aim-error: 18.0
       maximum-final-error: 4.0
       minimum-improvement: 15.0
+
+    debug:
+      enabled: false
+
+  aim-b:
+    enabled: true
+    check-name: "Aim-B"
+
+    # Recent camera turns are analysed only when the player attacks a living
+    # target. Several windows must show unusually even angular speed and
+    # direction while converging on that target before an alert is raised.
+    analysis-window-ms: 1200
+    minimum-window-ms: 350
+    minimum-samples: 10
+    minimum-total-rotation: 5.0
+    maximum-angular-speed-cv: 0.28
+    minimum-direction-consistency: 0.94
+    minimum-improvement: 5.0
+    maximum-final-error: 10.0
+    maximum-target-distance: 6.0
+    evidence-window-ms: 10000
+    required-events: 4
+    minimum-distinct-targets: 1
+    minimum-event-interval-ms: 300
 
     debug:
       enabled: false
