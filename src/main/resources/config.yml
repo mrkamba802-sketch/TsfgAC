@@ -278,3 +278,34 @@ checks:
 
     debug:
       enabled: false
+
+  aim-a:
+    enabled: true
+    check-name: "Aim-A"
+
+    # GCD checks how consistently rotation deltas fit a legal Minecraft mouse
+    # sensitivity step. Require enough samples and repeated low-fit windows.
+    # A low fit is a suspicion signal, not standalone proof of aim assistance.
+    gcd:
+      enabled: true
+      minimum-samples: 48
+      evaluate-every-samples: 16
+      required-failed-windows: 3
+      minimum-fit-ratio: 0.78
+
+    # SNAP requires a large one-packet turn followed by an attack that lands
+    # very close to a real living target. Repeated snaps across targets are
+    # required before recording a violation.
+    snap:
+      enabled: true
+      minimum-angle: 35.0
+      attack-window-ms: 120
+      evidence-window-ms: 6000
+      required-events: 3
+      minimum-distinct-targets: 2
+      minimum-pre-aim-error: 18.0
+      maximum-final-error: 4.0
+      minimum-improvement: 15.0
+
+    debug:
+      enabled: false

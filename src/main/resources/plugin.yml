@@ -9,7 +9,7 @@ depend:
 
 commands:
   cwguard:
-    description: Manage and reload CWguard
+    description: Manage, reload, and inspect CWguard checks
     usage: /cwguard reload or /cwguard spawn bot <1s|5m|1h>
     permission: cwguard.admin
 

@@ -1,0 +1,509 @@
+package dev.tsfgac.checks.aima;
+
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import dev.tsfgac.alerts.AlertManager;
+import dev.tsfgac.checks.PacketCheck;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Aim-A rotation analysis.
+ *
+ * Packet callbacks only parse immutable rotation/attack data. Entity lookup,
+ * angle-to-target checks, and AlertManager calls run on the Bukkit thread.
+ */
+public final class AimACheck implements PacketCheck, Listener {
+
+    private static final int MAX_ROTATION_SAMPLES = 96;
+    private static final long GCD_ALERT_COOLDOWN_NANOS = 10_000_000_000L;
+
+    private final JavaPlugin plugin;
+    private final AlertManager alerts;
+    private final String checkName;
+
+    private final boolean gcdEnabled;
+    private final int gcdMinimumSamples;
+    private final int gcdEvaluateEverySamples;
+    private final int gcdRequiredFailedWindows;
+    private final double gcdMinimumFitRatio;
+
+    private final boolean snapEnabled;
+    private final double snapMinimumAngle;
+    private final long snapAttackWindowNanos;
+    private final long snapEvidenceWindowNanos;
+    private final int snapRequiredEvents;
+    private final int snapMinimumDistinctTargets;
+    private final double snapMinimumPreAimError;
+    private final double snapMaximumFinalError;
+    private final double snapMinimumImprovement;
+
+    private final boolean debug;
+
+    private final ConcurrentHashMap<UUID, AimState> states =
+            new ConcurrentHashMap<>();
+
+    public AimACheck(
+            JavaPlugin plugin,
+            ConfigurationSection config,
+            AlertManager alerts
+    ) {
+        this.plugin = plugin;
+        this.alerts = alerts;
+        this.checkName = config.getString("check-name", "Aim-A");
+
+        ConfigurationSection gcd = config.getConfigurationSection("gcd");
+        this.gcdEnabled = bool(gcd, "enabled", true);
+        this.gcdMinimumSamples = clamp(
+                integer(gcd, "minimum-samples", 48), 24, MAX_ROTATION_SAMPLES
+        );
+        this.gcdEvaluateEverySamples = clamp(
+                integer(gcd, "evaluate-every-samples", 16), 4, 64
+        );
+        this.gcdRequiredFailedWindows = clamp(
+                integer(gcd, "required-failed-windows", 3), 2, 8
+        );
+        this.gcdMinimumFitRatio = clamp(
+                decimal(gcd, "minimum-fit-ratio", 0.78), 0.30, 0.99
+        );
+
+        ConfigurationSection snap = config.getConfigurationSection("snap");
+        this.snapEnabled = bool(snap, "enabled", true);
+        this.snapMinimumAngle = clamp(
+                decimal(snap, "minimum-angle", 35.0), 15.0, 120.0
+        );
+        this.snapAttackWindowNanos = millisToNanos(
+                clamp(integer(snap, "attack-window-ms", 120), 20, 500)
+        );
+        this.snapEvidenceWindowNanos = millisToNanos(
+                clamp(integer(snap, "evidence-window-ms", 6000), 1000, 30_000)
+        );
+        this.snapRequiredEvents = clamp(
+                integer(snap, "required-events", 3), 2, 8
+        );
+        this.snapMinimumDistinctTargets = clamp(
+                integer(snap, "minimum-distinct-targets", 2), 1, 8
+        );
+        this.snapMinimumPreAimError = clamp(
+                decimal(snap, "minimum-pre-aim-error", 18.0), 5.0, 90.0
+        );
+        this.snapMaximumFinalError = clamp(
+                decimal(snap, "maximum-final-error", 4.0), 0.5, 15.0
+        );
+        this.snapMinimumImprovement = clamp(
+                decimal(snap, "minimum-improvement", 15.0), 5.0, 90.0
+        );
+
+        ConfigurationSection debugSection = config.getConfigurationSection("debug");
+        this.debug = bool(debugSection, "enabled", false);
+    }
+
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+            handleRotationPacket(event);
+            return;
+        }
+
+        if (event.getPacketType() != PacketType.Play.Client.INTERACT_ENTITY
+                || !snapEnabled) {
+            return;
+        }
+
+        WrapperPlayClientInteractEntity packet =
+                new WrapperPlayClientInteractEntity(event);
+        if (packet.getAction()
+                != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
+            return;
+        }
+
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
+        }
+
+        AimState state = states.get(playerId);
+        if (state == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        SnapRotation candidate;
+        synchronized (state) {
+            candidate = state.pendingSnap;
+            state.pendingSnap = null;
+            if (candidate == null
+                    || now < candidate.timestampNanos()
+                    || now - candidate.timestampNanos() > snapAttackWindowNanos) {
+                return;
+            }
+        }
+
+        int targetEntityId = packet.getEntityId();
+        SnapRotation snap = candidate;
+        plugin.getServer().getScheduler().runTask(
+                plugin,
+                () -> evaluateSnapAttack(
+                        playerId, state, targetEntityId, snap, now
+                )
+        );
+    }
+
+    private void handleRotationPacket(PacketReceiveEvent event) {
+        if (!gcdEnabled && !snapEnabled) {
+            return;
+        }
+
+        WrapperPlayClientPlayerFlying packet =
+                new WrapperPlayClientPlayerFlying(event);
+        if (!packet.hasRotationChanged()) {
+            return;
+        }
+
+        com.github.retrooper.packetevents.protocol.world.Location location =
+                packet.getLocation();
+        if (location == null
+                || !Float.isFinite(location.getYaw())
+                || !Float.isFinite(location.getPitch())
+                || location.getPitch() < -90.0f
+                || location.getPitch() > 90.0f) {
+            return;
+        }
+
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
+        }
+
+        float yaw = location.getYaw();
+        float pitch = location.getPitch();
+        long now = System.nanoTime();
+
+        AimState state = states.computeIfAbsent(playerId, ignored -> new AimState());
+        boolean gcdFlag = false;
+        double gcdRatio = 1.0;
+        double gcdStep = 0.0;
+
+        synchronized (state) {
+            if (!state.hasRotation) {
+                state.hasRotation = true;
+                state.lastYaw = yaw;
+                state.lastPitch = pitch;
+                state.lastRotationNanos = now;
+                return;
+            }
+
+            double yawDelta = AimAMath.wrapDegrees(yaw - state.lastYaw);
+            double pitchDelta = pitch - state.lastPitch;
+            double magnitude = Math.hypot(yawDelta, pitchDelta);
+
+            if (gcdEnabled && magnitude >= 0.001) {
+                pruneRotationSamples(state, now);
+                state.rotationSamples.addLast(
+                        new AimAMath.RotationDelta(yawDelta, pitchDelta)
+                );
+                while (state.rotationSamples.size() > MAX_ROTATION_SAMPLES) {
+                    state.rotationSamples.removeFirst();
+                }
+                state.samplesSinceGcdEvaluation++;
+
+                if (state.rotationSamples.size() >= gcdMinimumSamples
+                        && state.samplesSinceGcdEvaluation >= gcdEvaluateEverySamples) {
+                    state.samplesSinceGcdEvaluation = 0;
+                    AimAMath.GcdFit fit = AimAMath.bestGcdFit(
+                            new ArrayList<>(state.rotationSamples)
+                    );
+                    gcdRatio = fit.ratio();
+                    gcdStep = fit.step();
+
+                    if (fit.valueCount() >= gcdMinimumSamples * 2
+                            && fit.ratio() < gcdMinimumFitRatio) {
+                        state.gcdBadWindows++;
+                        state.gcdCleanWindows = 0;
+                    } else {
+                        state.gcdBadWindows = 0;
+                        state.gcdCleanWindows++;
+                    }
+
+                    if (state.gcdBadWindows >= gcdRequiredFailedWindows
+                            && now - state.lastGcdAlertNanos >= GCD_ALERT_COOLDOWN_NANOS) {
+                        state.gcdBadWindows = 0;
+                        state.lastGcdAlertNanos = now;
+                        gcdFlag = true;
+                    }
+                }
+            }
+
+            if (snapEnabled && magnitude >= snapMinimumAngle) {
+                state.pendingSnap = new SnapRotation(
+                        state.lastYaw,
+                        state.lastPitch,
+                        yaw,
+                        pitch,
+                        magnitude,
+                        now
+                );
+            }
+
+            state.lastYaw = yaw;
+            state.lastPitch = pitch;
+            state.lastRotationNanos = now;
+        }
+
+        if (gcdFlag) {
+            double reportedRatio = gcdRatio;
+            double reportedStep = gcdStep;
+            flag(playerId, "GCD", "fit=" + round(reportedRatio)
+                    + ", step=" + round(reportedStep));
+        }
+    }
+
+    private void evaluateSnapAttack(
+            UUID playerId,
+            AimState state,
+            int targetEntityId,
+            SnapRotation snap,
+            long attackNanos
+    ) {
+        if (states.get(playerId) != state) {
+            return;
+        }
+
+        Player player = plugin.getServer().getPlayer(playerId);
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+
+        Entity target = findEntity(player.getWorld(), targetEntityId);
+        if (!(target instanceof LivingEntity) || target.getUniqueId().equals(playerId)) {
+            return;
+        }
+
+        Location eye = player.getEyeLocation();
+        var box = target.getBoundingBox();
+        double dx = box.getCenterX() - eye.getX();
+        double dy = box.getCenterY() - eye.getY();
+        double dz = box.getCenterZ() - eye.getZ();
+        double horizontalDistance = Math.hypot(dx, dz);
+        if (horizontalDistance < 0.05) {
+            return;
+        }
+
+        double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
+        double targetPitch = -Math.toDegrees(
+                Math.atan2(dy, horizontalDistance)
+        );
+
+        double beforeError = AimAMath.angularError(
+                snap.fromYaw(), snap.fromPitch(), targetYaw, targetPitch
+        );
+        double afterError = AimAMath.angularError(
+                snap.toYaw(), snap.toPitch(), targetYaw, targetPitch
+        );
+
+        if (beforeError < snapMinimumPreAimError
+                || afterError > snapMaximumFinalError
+                || beforeError - afterError < snapMinimumImprovement
+                || snap.magnitude() < snapMinimumAngle) {
+            return;
+        }
+
+        boolean confirmed = false;
+        int eventCount = 0;
+        int distinctTargets = 0;
+        synchronized (state) {
+            if (states.get(playerId) != state) {
+                return;
+            }
+            while (!state.snapEvents.isEmpty()
+                    && attackNanos - state.snapEvents.peekFirst().timestampNanos()
+                    > snapEvidenceWindowNanos) {
+                state.snapEvents.removeFirst();
+            }
+
+            state.snapEvents.addLast(new SnapEvent(attackNanos, targetEntityId));
+            eventCount = state.snapEvents.size();
+
+            Set<Integer> targets = new HashSet<>();
+            for (SnapEvent snapEvent : state.snapEvents) {
+                targets.add(snapEvent.targetEntityId());
+            }
+            distinctTargets = targets.size();
+
+            if (eventCount >= snapRequiredEvents
+                    && distinctTargets >= snapMinimumDistinctTargets) {
+                state.snapEvents.clear();
+                confirmed = true;
+            }
+        }
+
+        if (debug) {
+            plugin.getLogger().info("[CWguard debug] " + player.getName()
+                    + " check=" + checkName
+                    + " subcheck=SNAP"
+                    + " before=" + round(beforeError)
+                    + " after=" + round(afterError)
+                    + " angle=" + round(snap.magnitude())
+                    + " events=" + eventCount
+                    + " targets=" + distinctTargets);
+        }
+
+        if (confirmed) {
+            flag(playerId, "SNAP", "events=" + eventCount
+                    + ", targets=" + distinctTargets
+                    + ", before=" + round(beforeError)
+                    + ", after=" + round(afterError));
+        }
+    }
+
+    private Entity findEntity(World world, int entityId) {
+        for (Entity entity : world.getEntities()) {
+            if (entity.getEntityId() == entityId) {
+                return entity;
+            }
+        }
+        return null;
+    }
+
+    private void pruneRotationSamples(AimState state, long now) {
+        // Rotation samples are kept for at most four seconds. The timestamp
+        // accompanies the packet so stale history cannot carry into a new fight.
+        while (!state.rotationSampleTimes.isEmpty()
+                && now - state.rotationSampleTimes.peekFirst() > 4_000_000_000L) {
+            state.rotationSampleTimes.removeFirst();
+            if (!state.rotationSamples.isEmpty()) {
+                state.rotationSamples.removeFirst();
+            }
+        }
+        state.rotationSampleTimes.addLast(now);
+    }
+
+    private void flag(UUID playerId, String subcheck, String details) {
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            Player player = plugin.getServer().getPlayer(playerId);
+            if (player == null || !player.isOnline()) {
+                return;
+            }
+
+            alerts.recordViolation(player, checkName);
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " subcheck=" + subcheck
+                        + " result=flagged"
+                        + " " + details);
+            }
+        });
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent event) {
+        states.remove(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        states.remove(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        states.remove(event.getPlayer().getUniqueId());
+    }
+
+    public void clear() {
+        states.clear();
+    }
+
+    private static boolean bool(
+            ConfigurationSection section,
+            String path,
+            boolean fallback
+    ) {
+        return section == null ? fallback : section.getBoolean(path, fallback);
+    }
+
+    private static int integer(
+            ConfigurationSection section,
+            String path,
+            int fallback
+    ) {
+        return section == null ? fallback : section.getInt(path, fallback);
+    }
+
+    private static double decimal(
+            ConfigurationSection section,
+            String path,
+            double fallback
+    ) {
+        double value = section == null ? fallback : section.getDouble(path, fallback);
+        return Double.isFinite(value) ? value : fallback;
+    }
+
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static double clamp(double value, double minimum, double maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static long millisToNanos(int milliseconds) {
+        return milliseconds * 1_000_000L;
+    }
+
+    private static double round(double value) {
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    private record SnapRotation(
+            float fromYaw,
+            float fromPitch,
+            float toYaw,
+            float toPitch,
+            double magnitude,
+            long timestampNanos
+    ) {
+    }
+
+    private record SnapEvent(long timestampNanos, int targetEntityId) {
+    }
+
+    private static final class AimState {
+        private final ArrayDeque<AimAMath.RotationDelta> rotationSamples =
+                new ArrayDeque<>();
+        private final ArrayDeque<Long> rotationSampleTimes = new ArrayDeque<>();
+        private final ArrayDeque<SnapEvent> snapEvents = new ArrayDeque<>();
+
+        private boolean hasRotation;
+        private float lastYaw;
+        private float lastPitch;
+        private long lastRotationNanos;
+        private int samplesSinceGcdEvaluation;
+        private int gcdBadWindows;
+        private int gcdCleanWindows;
+        private long lastGcdAlertNanos;
+        private SnapRotation pendingSnap;
+    }
+}

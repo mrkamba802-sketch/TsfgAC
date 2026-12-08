@@ -15,6 +15,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
+- Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis. Both use the normal `AlertManager` and are alert-only signals.
 
 ## Dependencies
 
@@ -28,7 +29,7 @@ Requirements: JDK 21+ and Maven 3.9+.
 mvn clean verify
 ```
 
-The plugin JAR is created under `target/CWguard-1.1.9.jar`.
+The plugin JAR is created under `target/CWguard-1.2.0.jar`.
 
 ## Installation
 
@@ -88,6 +89,10 @@ When enabled, NoFall uses a configurable correction sequence after a flag and ap
 ### NoWeb
 
 NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement event outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. A confirmed bypass is rolled back to the last safe position before the web. First-contact momentum has a wider allowance, ordinary movement inside webs is ignored, and queued NoWeb alerts are cleared when movement becomes legitimate again.
+
+### Aim-A
+
+Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series of yaw/pitch deltas fits a plausible vanilla mouse sensitivity quantum and requires repeated low-fit windows before flagging. SNAP looks for repeated large single-packet turns followed shortly by attacks that land very close to a real living target; it requires multiple events and distinct targets. Neither subcheck bans or punishes players, and both share the existing `Aim-A` violation counter and alert format. These are heuristics and must be tuned with ordinary players, different input devices, latency, and aim-assist test clients before being used for punishments.
 
 ### NoSlow
 

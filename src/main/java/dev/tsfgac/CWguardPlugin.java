@@ -3,6 +3,7 @@ package dev.tsfgac;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.fakehit.FakeHitCheck;
+import dev.tsfgac.checks.aima.AimACheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
@@ -31,6 +32,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private FakeHitCheck fakeHitCheck;
+    private AimACheck aimACheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -168,6 +170,37 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             fakeHitCheck = new FakeHitCheck(this, fakeHitConfig, alertManager);
         }
 
+        // Add Aim-A defaults for existing config files without overwriting
+        // thresholds already chosen by the server owner.
+        ConfigurationSection aimAConfig = checksConfig.getConfigurationSection("aim-a");
+        boolean aimAConfigChanged = aimAConfig == null;
+        if (aimAConfig == null) {
+            aimAConfig = checksConfig.createSection("aim-a");
+            aimAConfig.set("enabled", true);
+            aimAConfig.set("check-name", "Aim-A");
+            aimAConfig.set("gcd.enabled", true);
+            aimAConfig.set("gcd.minimum-samples", 48);
+            aimAConfig.set("gcd.evaluate-every-samples", 16);
+            aimAConfig.set("gcd.required-failed-windows", 3);
+            aimAConfig.set("gcd.minimum-fit-ratio", 0.78);
+            aimAConfig.set("snap.enabled", true);
+            aimAConfig.set("snap.minimum-angle", 35.0);
+            aimAConfig.set("snap.attack-window-ms", 120);
+            aimAConfig.set("snap.evidence-window-ms", 6000);
+            aimAConfig.set("snap.required-events", 3);
+            aimAConfig.set("snap.minimum-distinct-targets", 2);
+            aimAConfig.set("snap.minimum-pre-aim-error", 18.0);
+            aimAConfig.set("snap.maximum-final-error", 4.0);
+            aimAConfig.set("snap.minimum-improvement", 15.0);
+            aimAConfig.set("debug.enabled", false);
+        }
+        if (aimAConfigChanged) {
+            saveConfig();
+        }
+        if (aimAConfig.getBoolean("enabled", true)) {
+            aimACheck = new AimACheck(this, aimAConfig, alertManager);
+        }
+
         if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
                     new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
@@ -175,7 +208,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             );
         }
 
-        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null) {
+        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null || aimACheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -190,6 +223,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (fakeHitCheck != null) {
                 packetCheckManager.registerCheck(fakeHitCheck);
                 getLogger().info("FakeHit packet check enabled.");
+            }
+            if (aimACheck != null) {
+                packetCheckManager.registerCheck(aimACheck);
+                getLogger().info("Aim-A packet check enabled.");
             }
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);
@@ -217,9 +254,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("FakeHit decoy check enabled.");
         }
 
+        if (aimACheck != null) {
+            getServer().getPluginManager().registerEvents(aimACheck, this);
+            getLogger().info("Aim-A rotation check enabled.");
+        }
+
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
-                && wallHitCheck == null && fakeHitCheck == null) {
+                && wallHitCheck == null && fakeHitCheck == null && aimACheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -351,6 +393,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (fakeHitCheck != null) {
             fakeHitCheck.clear();
         }
+        if (aimACheck != null) {
+            aimACheck.clear();
+        }
         if (alertManager != null) {
             alertManager.clear();
         }
@@ -363,6 +408,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         noSlowCheck = null;
         wallHitCheck = null;
         fakeHitCheck = null;
+        aimACheck = null;
         packetCheckManager = null;
         packetEventsHook = null;
     }
