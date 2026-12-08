@@ -448,4 +448,7 @@ aim-ai:
   alerts:
     enabled: true
     cooldown-ms: 5000
+    # Available placeholders: {check}, {player}, {percent}
+    # {percent} is the Aim AI suspicion score from 0 to 100.
+    format: "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%"
   data-file: "aim-ai/training-data.yml"

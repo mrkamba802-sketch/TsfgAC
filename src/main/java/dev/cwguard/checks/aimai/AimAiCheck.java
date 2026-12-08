@@ -41,7 +41,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * exclusively after successful direct melee damage to an entity.
  */
 public final class AimAiCheck implements PacketCheck, Listener {
-    private static final String ALERT_PERMISSION = "cwguard.alerts";
+    private static final String AI_ALERT_PERMISSION = "cwguard.alerts.ai";
+    private static final String DEFAULT_ALERT_FORMAT = "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%";
     private static final int MAX_ROTATION_SAMPLES = 48;
     private static final int K_NEAREST_NEIGHBORS = 7;
     private static final long ROTATION_WINDOW_NANOS = 500_000_000L;
@@ -57,6 +58,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final long evidenceWindowNanos;
     private final long alertCooldownNanos;
     private final boolean alertsEnabled;
+    private final String alertFormat;
 
     private final File trainingFile;
     private final File alertPreferencesFile;
@@ -90,6 +92,9 @@ public final class AimAiCheck implements PacketCheck, Listener {
         this.alertCooldownNanos = millisToNanos(clamp(
                 config.getInt("alerts.cooldown-ms", 5000), 1000, 60_000));
         this.alertsEnabled = config.getBoolean("alerts.enabled", true);
+        String configuredAlertFormat = config.getString("alerts.format", DEFAULT_ALERT_FORMAT);
+        this.alertFormat = configuredAlertFormat == null || configuredAlertFormat.isBlank()
+                ? DEFAULT_ALERT_FORMAT : configuredAlertFormat;
 
         String configuredDataFile = config.getString("data-file",
                 "aim-ai/training-data.yml");
@@ -305,27 +310,35 @@ public final class AimAiCheck implements PacketCheck, Listener {
             lastAlertNanos.put(playerId, now);
         }
 
-        sendAiAlert(attacker, level, averageScore, evidenceCount);
+        sendAiAlert(attacker, averageScore);
     }
 
-    private void sendAiAlert(Player offender, int level, int score, int evidence) {
+    private void sendAiAlert(Player offender, int score) {
         if (!alertsEnabled) {
             return;
         }
-        String severity = level >= 2 ? "&cHIGH" : "&eMEDIUM";
-        String message = ChatColor.translateAlternateColorCodes('&',
-                "&a[CWguard] &c[Aim AI] &f" + offender.getName()
-                        + " " + severity + " &7| Score: " + score
-                        + "/100 | Evidence: " + evidence);
+        String message = formatAlertMessage(
+                alertFormat, "Aim AI", offender.getName(), score);
 
         for (Player recipient : Bukkit.getOnlinePlayers()) {
             UUID recipientId = recipient.getUniqueId();
-            if (!(recipient.isOp() || recipient.hasPermission(ALERT_PERMISSION))
+            if (!(recipient.isOp() || recipient.hasPermission(AI_ALERT_PERMISSION))
                     || disabledAlertRecipients.contains(recipientId)) {
                 continue;
             }
             recipient.sendMessage(message);
         }
+    }
+
+    static String formatAlertMessage(String format, String checkName,
+                                     String playerName, int percent) {
+        String template = format == null || format.isBlank()
+                ? DEFAULT_ALERT_FORMAT : format;
+        String expanded = template
+                .replace("{check}", checkName)
+                .replace("{player}", playerName)
+                .replace("{percent}", Integer.toString(clamp(percent, 0, 100)));
+        return ChatColor.translateAlternateColorCodes('&', expanded);
     }
 
     public boolean startTraining(Player target, TrainingLabel label,

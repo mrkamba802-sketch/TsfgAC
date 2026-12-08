@@ -559,6 +559,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"detection.evidence-window-ms", 10000},
             {"alerts.enabled", true},
             {"alerts.cooldown-ms", 5000},
+            {"alerts.format", "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%"},
             {"data-file", "aim-ai/training-data.yml"}
         };
         for (Object[] setting : aimAiDefaults) {
@@ -762,8 +763,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 sender.sendMessage("§cЭта настройка доступна только игроку.");
                 return true;
             }
-            if (!(player.isOp() || player.hasPermission("cwguard.alerts"))) {
-                player.sendMessage("§cНужно право cwguard.alerts.");
+            if (!(player.isOp() || player.hasPermission("cwguard.alerts.ai"))) {
+                player.sendMessage("§cНужно право cwguard.alerts.ai.");
                 return true;
             }
             if (aimAiCheck == null) {
@@ -918,7 +919,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§f/cwguard spawn bot <игрок> [время] §8— создать бота игроку");
         sender.sendMessage("");
         sender.sendMessage("§7Админ-команды требуют право §fcwguard.admin§7.");
-        sender.sendMessage("§7Для §f/cwguard alerts §7нужно право §fcwguard.alerts§7.");
+        sender.sendMessage("§7Для §f/cwguard alerts §7нужно право §fcwguard.alerts.ai§7.");
         sender.sendMessage("§8§m----------------------------------------");
     }
 
@@ -1014,7 +1015,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         boolean admin = sender.hasPermission("cwguard.admin");
         boolean alertRecipient = sender instanceof org.bukkit.entity.Player player
-                && (player.isOp() || player.hasPermission("cwguard.alerts"));
+                && (player.isOp() || player.hasPermission("cwguard.alerts.ai"));
 
         List<String> candidates = new ArrayList<>();
         if (args.length == 1) {

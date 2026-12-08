@@ -14,7 +14,10 @@ commands:
 
 permissions:
   cwguard.alerts:
-    description: Receive CWguard detection alerts
+    description: Receive standard CWguard detection alerts
+    default: op
+  cwguard.alerts.ai:
+    description: Receive Aim AI suspicion alerts
     default: op
   cwguard.admin:
     description: Manage CWguard checks and FakeHit test bots
