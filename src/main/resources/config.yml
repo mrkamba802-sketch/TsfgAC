@@ -16,6 +16,12 @@ alerts:
   # Supported placeholders: {player}, {check}, {details}, {violations}
   format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}"
 
+holograms:
+  enabled: true
+  permission: "cwguard.holo"
+  format: "&c{check} &8| &fVL: {violations}"
+  update-interval-ticks: 10
+
 checks:
   air-stuck:
     enabled: true
@@ -436,7 +442,7 @@ checks:
 aim-ai:
   enabled: true
   training:
-    cheat-hits: 65
+    cheat-hits: 60
     legit-hits: 80
     maximum-samples-per-class: 2000
   detection:
@@ -445,14 +451,16 @@ aim-ai:
     medium-evidence: 4
     high-evidence: 8
     evidence-window-ms: 10000
+    attack-cancel-ms: 3000
   alerts:
     enabled: true
     cooldown-ms: 5000
     # Available placeholders: {check}, {player}, {percent}
     # {percent} is the Aim AI suspicion score from 0 to 100.
     # Percent color is selected automatically using detection.high-score.
-    format: "&c[AIM-AI] &8—> &f{player} &8| {percent} %"
+    format: "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%"
     colors:
+      low: "&a"
       medium: "&e"
       high: "&c"
   data-file: "aim-ai/training-data.yml"

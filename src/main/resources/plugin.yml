@@ -10,7 +10,7 @@ depend:
 commands:
   cwguard:
     description: CWguard help, Aim AI training, status, alerts, and administration
-    usage: /cwguard [help|reload|start|stop|ai info|train ai|alerts|spawn]
+    usage: /cwguard [help|reload|start|stop|ai info|train ai|vl|alerts|spawn]
 
 permissions:
   cwguard.alerts:
@@ -21,4 +21,7 @@ permissions:
     default: op
   cwguard.admin:
     description: Manage CWguard checks and FakeHit test bots
+    default: op
+  cwguard.holo:
+    description: See CWguard violation holograms above players
     default: op

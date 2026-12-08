@@ -16,6 +16,8 @@ import dev.cwguard.checks.wallhit.WallHitCheck;
 import dev.cwguard.checks.velocity.VelocityCheck;
 import dev.cwguard.checks.clickpearl.ClickPearlCheck;
 import dev.cwguard.listener.PlayerStateListener;
+import dev.cwguard.hologram.ViolationHologramManager;
+import dev.cwguard.menu.ViolationInfoMenu;
 import dev.cwguard.packet.PacketCheckManager;
 import dev.cwguard.packet.PacketEventsHook;
 import org.bukkit.ChatColor;
@@ -40,6 +42,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private static final String OLD_ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
 
     private AlertManager alertManager;
+    private ViolationHologramManager hologramManager;
+    private ViolationInfoMenu violationInfoMenu;
     private AirStuckCheck airStuckCheck;
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
@@ -88,6 +92,31 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 Math.max(0.0, alertConfig.getDouble("cooldown-seconds", 3.0))
         );
         getServer().getPluginManager().registerEvents(alertManager, this);
+
+        ConfigurationSection hologramConfig = getConfig().getConfigurationSection("holograms");
+        boolean hologramConfigChanged = hologramConfig == null;
+        if (hologramConfig == null) {
+            hologramConfig = getConfig().createSection("holograms");
+        }
+        Object[][] hologramDefaults = {
+            {"enabled", true},
+            {"permission", "cwguard.holo"},
+            {"format", "&c{check} &8| &fVL: {violations}"},
+            {"update-interval-ticks", 10}
+        };
+        for (Object[] setting : hologramDefaults) {
+            String key = (String) setting[0];
+            if (!hologramConfig.contains(key)) {
+                hologramConfig.set(key, setting[1]);
+                hologramConfigChanged = true;
+            }
+        }
+        if (hologramConfigChanged) {
+            saveConfig();
+        }
+        hologramManager = new ViolationHologramManager(this, alertManager, hologramConfig);
+        getServer().getPluginManager().registerEvents(hologramManager, this);
+        hologramManager.start();
 
         ConfigurationSection airStuckConfig =
                 getConfig().getConfigurationSection("checks.air-stuck");
@@ -554,8 +583,18 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimAiConfig.set("alerts.format", currentDefaultAiAlertFormat);
             aimAiConfigChanged = true;
         }
+        String previousAiAlertFormat = "&c[AIM-AI] &8—> &f{player} &8| {percent} %";
+        String currentAiAlertFormat = "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%";
+        if (previousAiAlertFormat.equals(aimAiConfig.getString("alerts.format"))) {
+            aimAiConfig.set("alerts.format", currentAiAlertFormat);
+            aimAiConfigChanged = true;
+        }
+        if (aimAiConfig.getInt("training.cheat-hits", 60) == 65) {
+            aimAiConfig.set("training.cheat-hits", 60);
+            aimAiConfigChanged = true;
+        }
         Object[][] aimAiDefaults = {
-            {"training.cheat-hits", 65},
+            {"training.cheat-hits", 60},
             {"training.legit-hits", 80},
             {"training.maximum-samples-per-class", 2000},
             {"detection.medium-score", 70},
@@ -563,9 +602,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"detection.medium-evidence", 4},
             {"detection.high-evidence", 8},
             {"detection.evidence-window-ms", 10000},
+            {"detection.attack-cancel-ms", 3000},
             {"alerts.enabled", true},
             {"alerts.cooldown-ms", 5000},
-            {"alerts.format", "&c[AIM-AI] &8—> &f{player} &8| {percent} %"},
+            {"alerts.format", "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%"},
+            {"alerts.colors.low", "&a"},
             {"alerts.colors.medium", "&e"},
             {"alerts.colors.high", "&c"},
             {"data-file", "aim-ai/training-data.yml"}
@@ -581,7 +622,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             saveConfig();
         }
         if (aimAiConfig.getBoolean("enabled", true)) {
-            aimAiCheck = new AimAiCheck(this, aimAiConfig);
+            aimAiCheck = new AimAiCheck(this, aimAiConfig, alertManager);
         }
 
         // InvHit: server-opened GUIs and the observable window-0 inventory session.
@@ -715,6 +756,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getServer().getPluginManager().registerEvents(aimAiCheck, this);
             getLogger().info("Aim AI supervised attack-only check enabled.");
         }
+        violationInfoMenu = new ViolationInfoMenu(this, alertManager);
+        getServer().getPluginManager().registerEvents(violationInfoMenu, this);
+
         if (invHitCheck != null) {
             getServer().getPluginManager().registerEvents(invHitCheck, this);
             getLogger().info("InvHit GUI attack block enabled.");
@@ -821,6 +865,24 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                         + "§7, LEGIT §f" + missingLegit + "§7 образцов.");
             }
             sender.sendMessage("§7Учитываются только завершённые обучающие сессии.");
+            return true;
+        }
+
+        if (args.length == 2 && args[0].equalsIgnoreCase("vl")) {
+            if (!(sender instanceof org.bukkit.entity.Player viewer)) {
+                sender.sendMessage("§cКоманда /cwguard vl открывает меню и доступна только игроку.");
+                return true;
+            }
+            org.bukkit.entity.Player target = getServer().getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage("§cИгрок §f" + args[1] + " §cне найден или не в сети.");
+                return true;
+            }
+            if (violationInfoMenu == null) {
+                sender.sendMessage("§cМеню статистики CWguard недоступно.");
+                return true;
+            }
+            violationInfoMenu.open(viewer, target, aimAiCheck);
             return true;
         }
 
@@ -948,6 +1010,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§f/cwguard help §8— показать список команд");
         sender.sendMessage("§f/cwguard reload §8— перечитать конфигурацию и проверки");
         sender.sendMessage("§f/cwguard alerts §8— включить/выключить личные AI-алерты");
+        sender.sendMessage("§f/cwguard vl <игрок> §8— открыть меню подозрений и VL игрока");
         sender.sendMessage("");
         sender.sendMessage("§7Обучение Aim AI:");
         sender.sendMessage("§f/cwguard start cheat <игрок> §8— обучить метке CHEAT");
@@ -1067,7 +1130,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 candidates.add("alerts");
             }
             if (admin) {
-                candidates.addAll(List.of("start", "stop", "reload", "ai", "train", "spawn"));
+                candidates.addAll(List.of("start", "stop", "reload", "ai", "train", "vl", "spawn"));
             }
         } else if (args.length == 2) {
             if (admin && args[0].equalsIgnoreCase("start")) {
@@ -1076,6 +1139,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 candidates.addAll(List.of("info", "help"));
             } else if (admin && args[0].equalsIgnoreCase("train")) {
                 candidates.add("ai");
+            } else if (admin && args[0].equalsIgnoreCase("vl")) {
+                for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
+                    candidates.add(player.getName());
+                }
             } else if (admin && args[0].equalsIgnoreCase("stop")) {
                 for (org.bukkit.entity.Player player : getServer().getOnlinePlayers()) {
                     candidates.add(player.getName());
@@ -1161,6 +1228,12 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         // Unregister Bukkit handlers before tearing down checks or closing the plugin classloader.
         HandlerList.unregisterAll(this);
 
+        if (hologramManager != null) {
+            hologramManager.clear();
+        }
+        if (violationInfoMenu != null) {
+            violationInfoMenu.clear();
+        }
         if (packetEventsHook != null) {
             packetEventsHook.unregister();
         }
@@ -1215,6 +1288,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         // Clear references so /cwguard reload can rebuild only enabled checks.
         alertManager = null;
+        hologramManager = null;
+        violationInfoMenu = null;
         airStuckCheck = null;
         noFallCheck = null;
         noWebCheck = null;

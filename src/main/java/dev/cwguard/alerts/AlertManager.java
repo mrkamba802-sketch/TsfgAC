@@ -105,6 +105,39 @@ public final class AlertManager implements Listener {
         dispatchNext(target, checkName, state);
     }
 
+    public int recordViolationSilently(Player target, String checkName) {
+        if (target == null || !target.isOnline() || checkName == null || checkName.isBlank()) {
+            return 0;
+        }
+        AlertKey key = new AlertKey(target.getUniqueId(), checkName);
+        AlertState state = states.computeIfAbsent(key, ignored -> new AlertState());
+        if (state.violations < Integer.MAX_VALUE) {
+            state.violations++;
+        }
+        scheduleDecay(key, state);
+        return state.violations;
+    }
+
+    public java.util.List<ViolationSummary> getViolationLevels(Player target) {
+        if (target == null) {
+            return java.util.List.of();
+        }
+        java.util.List<ViolationSummary> result = new java.util.ArrayList<>();
+        UUID playerId = target.getUniqueId();
+        for (Map.Entry<AlertKey, AlertState> entry : states.entrySet()) {
+            if (entry.getKey().playerId().equals(playerId) && entry.getValue().violations > 0) {
+                result.add(new ViolationSummary(
+                        entry.getKey().checkName(), entry.getValue().violations));
+            }
+        }
+        result.sort(java.util.Comparator.comparingInt(ViolationSummary::violations).reversed()
+                .thenComparing(ViolationSummary::checkName, String.CASE_INSENSITIVE_ORDER));
+        return java.util.List.copyOf(result);
+    }
+
+    public record ViolationSummary(String checkName, int violations) {
+    }
+
     public int getViolationLevel(Player target, String checkName) {
         if (target == null) {
             return 0;

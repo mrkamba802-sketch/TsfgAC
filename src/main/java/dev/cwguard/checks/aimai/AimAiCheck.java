@@ -3,6 +3,7 @@ package dev.cwguard.checks.aimai;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import dev.cwguard.checks.PacketCheck;
+import dev.cwguard.alerts.AlertManager;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
@@ -16,6 +17,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -42,7 +44,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AimAiCheck implements PacketCheck, Listener {
     private static final String AI_ALERT_PERMISSION = "cwguard.alerts.ai";
-    private static final String DEFAULT_ALERT_FORMAT = "&c[AIM-AI] &8—> &f{player} &8| {percent} %";
+    private static final String DEFAULT_ALERT_FORMAT = "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%";
+    private static final String DEFAULT_LOW_ALERT_COLOR = "&a";
     private static final String DEFAULT_MEDIUM_ALERT_COLOR = "&e";
     private static final String DEFAULT_HIGH_ALERT_COLOR = "&c";
     private static final int MAX_ROTATION_SAMPLES = 48;
@@ -50,6 +53,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private static final long ROTATION_WINDOW_NANOS = 500_000_000L;
 
     private final JavaPlugin plugin;
+    private final AlertManager alerts;
     private final int cheatTrainingHits;
     private final int legitTrainingHits;
     private final int maximumSamplesPerClass;
@@ -58,9 +62,11 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final int mediumEvidence;
     private final int highEvidence;
     private final long evidenceWindowNanos;
+    private final long attackCancelNanos;
     private final long alertCooldownNanos;
     private final boolean alertsEnabled;
     private final String alertFormat;
+    private final String lowAlertColor;
     private final String mediumAlertColor;
     private final String highAlertColor;
 
@@ -70,6 +76,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final Map<UUID, TrainingSession> trainingSessions = new ConcurrentHashMap<>();
     private final Map<UUID, DetectionState> detectionStates = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastAlertNanos = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> attackBlockUntilNanos = new ConcurrentHashMap<>();
     private final List<double[]> cheatSamples = new ArrayList<>();
     private final List<double[]> legitSamples = new ArrayList<>();
     private final java.util.Set<UUID> disabledAlertRecipients =
@@ -79,8 +86,13 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private volatile boolean active = true;
 
     public AimAiCheck(JavaPlugin plugin, ConfigurationSection config) {
+        this(plugin, config, null);
+    }
+
+    public AimAiCheck(JavaPlugin plugin, ConfigurationSection config, AlertManager alerts) {
         this.plugin = plugin;
-        this.cheatTrainingHits = clamp(config.getInt("training.cheat-hits", 65), 65, 1000);
+        this.alerts = alerts;
+        this.cheatTrainingHits = clamp(config.getInt("training.cheat-hits", 60), 60, 1000);
         this.legitTrainingHits = clamp(config.getInt("training.legit-hits", 80), 80, 1000);
         this.maximumSamplesPerClass = clamp(
                 config.getInt("training.maximum-samples-per-class", 2000),
@@ -93,12 +105,17 @@ public final class AimAiCheck implements PacketCheck, Listener {
                 mediumEvidence, 40);
         this.evidenceWindowNanos = millisToNanos(clamp(
                 config.getInt("detection.evidence-window-ms", 10_000), 2000, 60_000));
+        this.attackCancelNanos = millisToNanos(clamp(
+                config.getInt("detection.attack-cancel-ms", 3000), 500, 10_000));
         this.alertCooldownNanos = millisToNanos(clamp(
                 config.getInt("alerts.cooldown-ms", 5000), 1000, 60_000));
         this.alertsEnabled = config.getBoolean("alerts.enabled", true);
         String configuredAlertFormat = config.getString("alerts.format", DEFAULT_ALERT_FORMAT);
         this.alertFormat = configuredAlertFormat == null || configuredAlertFormat.isBlank()
                 ? DEFAULT_ALERT_FORMAT : configuredAlertFormat;
+        this.lowAlertColor = normalizeColor(
+                config.getString("alerts.colors.low", DEFAULT_LOW_ALERT_COLOR),
+                DEFAULT_LOW_ALERT_COLOR);
         this.mediumAlertColor = normalizeColor(
                 config.getString("alerts.colors.medium", DEFAULT_MEDIUM_ALERT_COLOR),
                 DEFAULT_MEDIUM_ALERT_COLOR);
@@ -170,7 +187,17 @@ public final class AimAiCheck implements PacketCheck, Listener {
      * Any entity with a successful Bukkit melee damage event can be a target:
      * players, NPCs represented as entities, mobs, item frames, and others.
      */
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPrePlayerAttack(PrePlayerAttackEntityEvent event) {
+        if (!active || !event.willAttack()) {
+            return;
+        }
+        if (isAttackBlocked(event.getPlayer().getUniqueId(), System.nanoTime())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
         if (!active || !(event.getDamager() instanceof Player attacker)
                 || event.getFinalDamage() <= 0.0
@@ -193,10 +220,32 @@ public final class AimAiCheck implements PacketCheck, Listener {
             return;
         }
 
-        AimAiMath.Model currentModel = model;
-        if (currentModel != null) {
-            updateDetection(attacker, currentModel.scoreCheat(features));
+        long now = System.nanoTime();
+        if (isAttackBlocked(attackerId, now)) {
+            event.setCancelled(true);
+            return;
         }
+
+        AimAiMath.Model currentModel = model;
+        if (currentModel != null && updateDetection(attacker, currentModel.scoreCheat(features))) {
+            attackBlockUntilNanos.put(attackerId, now + attackCancelNanos);
+            if (alerts != null) {
+                alerts.recordViolationSilently(attacker, "AIM-AI");
+            }
+            event.setCancelled(true);
+        }
+    }
+
+    private boolean isAttackBlocked(UUID playerId, long nowNanos) {
+        Long until = attackBlockUntilNanos.get(playerId);
+        if (until == null) {
+            return false;
+        }
+        if (nowNanos >= until) {
+            attackBlockUntilNanos.remove(playerId, until);
+            return false;
+        }
+        return true;
     }
 
     private double[] extractFeatures(Player attacker, Entity target) {
@@ -267,15 +316,17 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
     }
 
-    private void updateDetection(Player attacker, int score) {
+    private boolean updateDetection(Player attacker, int score) {
         long now = System.nanoTime();
+        long nowMillis = System.currentTimeMillis();
         UUID playerId = attacker.getUniqueId();
         DetectionState state = detectionStates.computeIfAbsent(playerId,
                 ignored -> new DetectionState());
 
         int level;
         int averageScore;
-        int evidenceCount;
+        boolean newlyDetected;
+        boolean shouldAlert;
         synchronized (state) {
             while (!state.scores.isEmpty()
                     && now - state.scores.peekFirst().timestampNanos() > evidenceWindowNanos) {
@@ -291,12 +342,12 @@ public final class AimAiCheck implements PacketCheck, Listener {
                 state.scores.removeFirst();
             }
 
-            evidenceCount = state.scores.size();
+            int evidenceCount = state.scores.size();
             int scoreSum = 0;
             for (ScoredHit hit : state.scores) {
                 scoreSum += hit.score();
             }
-            averageScore = evidenceCount == 0 ? 0 : scoreSum / evidenceCount;
+            averageScore = evidenceCount == 0 ? score : scoreSum / evidenceCount;
 
             level = 0;
             if (evidenceCount >= mediumEvidence && averageScore >= mediumScore) {
@@ -305,22 +356,32 @@ public final class AimAiCheck implements PacketCheck, Listener {
             if (evidenceCount >= highEvidence && averageScore >= highScore) {
                 level = 2;
             }
+
+            state.lastScore = clamp(score, 0, 100);
+            state.lastAverageScore = clamp(averageScore, 0, 100);
+            state.lastEvidenceCount = evidenceCount;
+            state.lastEvaluatedAtMillis = nowMillis;
             if (level == 0) {
-                return;
+                return false;
             }
 
-            boolean escalated = level > state.lastLevel;
-            Long lastAlert = lastAlertNanos.get(playerId);
-            boolean cooldownElapsed = lastAlert == null
-                    || now - lastAlert >= alertCooldownNanos;
-            if (!escalated && !cooldownElapsed) {
-                return;
+            newlyDetected = level > state.lastLevel;
+            if (newlyDetected) {
+                state.lastDetectedAtMillis = nowMillis;
             }
-            state.lastLevel = level;
-            lastAlertNanos.put(playerId, now);
+            state.lastLevel = Math.max(state.lastLevel, level);
+
+            Long lastAlert = lastAlertNanos.get(playerId);
+            shouldAlert = lastAlert == null || now - lastAlert >= alertCooldownNanos;
+            if (shouldAlert) {
+                lastAlertNanos.put(playerId, now);
+            }
         }
 
-        sendAiAlert(attacker, averageScore);
+        if (shouldAlert) {
+            sendAiAlert(attacker, averageScore);
+        }
+        return newlyDetected;
     }
 
     private void sendAiAlert(Player offender, int score) {
@@ -328,7 +389,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
             return;
         }
         String percentColor = resolveAlertPercentColor(
-                score, highScore, mediumAlertColor, highAlertColor);
+                score, highScore, lowAlertColor, mediumAlertColor, highAlertColor);
         String message = formatAlertMessage(
                 alertFormat, "AIM-AI", offender.getName(), score, percentColor);
 
@@ -362,8 +423,12 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     static String resolveAlertPercentColor(int percent, int highThreshold,
-                                           String mediumColor, String highColor) {
-        return clamp(percent, 0, 100) >= clamp(highThreshold, 0, 100)
+                                           String lowColor, String mediumColor, String highColor) {
+        int boundedPercent = clamp(percent, 0, 100);
+        if (boundedPercent <= 40) {
+            return normalizeColor(lowColor, DEFAULT_LOW_ALERT_COLOR);
+        }
+        return boundedPercent >= clamp(highThreshold, 0, 100)
                 ? normalizeColor(highColor, DEFAULT_HIGH_ALERT_COLOR)
                 : normalizeColor(mediumColor, DEFAULT_MEDIUM_ALERT_COLOR);
     }
@@ -417,6 +482,46 @@ public final class AimAiCheck implements PacketCheck, Listener {
         saveTrainingData();
         return new TrainingResult(true, cheatSamples.size(), legitSamples.size(),
                 cheatTrainingHits, legitTrainingHits, model != null);
+    }
+
+    public PlayerAiInfo getPlayerAiInfo(UUID playerId) {
+        DetectionState state = detectionStates.get(playerId);
+        int score = 0;
+        int averageScore = 0;
+        int evidenceCount = 0;
+        int level = 0;
+        long lastDetectedAtMillis = 0L;
+        long lastEvaluatedAtMillis = 0L;
+        if (state != null) {
+            long now = System.nanoTime();
+            synchronized (state) {
+                while (!state.scores.isEmpty()
+                        && now - state.scores.peekFirst().timestampNanos() > evidenceWindowNanos) {
+                    state.scores.removeFirst();
+                }
+                if (state.scores.isEmpty()) {
+                    state.lastLevel = 0;
+                }
+                score = state.lastScore;
+                averageScore = state.scores.isEmpty() ? state.lastScore : state.lastAverageScore;
+                evidenceCount = state.scores.size();
+                level = state.lastLevel;
+                lastDetectedAtMillis = state.lastDetectedAtMillis;
+                lastEvaluatedAtMillis = state.lastEvaluatedAtMillis;
+            }
+        }
+        long remainingBlockMillis = 0L;
+        Long blockUntil = attackBlockUntilNanos.get(playerId);
+        if (blockUntil != null) {
+            long remainingNanos = blockUntil - System.nanoTime();
+            if (remainingNanos > 0L) {
+                remainingBlockMillis = (remainingNanos + 999_999L) / 1_000_000L;
+            } else {
+                attackBlockUntilNanos.remove(playerId, blockUntil);
+            }
+        }
+        return new PlayerAiInfo(model != null, score, averageScore, evidenceCount,
+                level, lastDetectedAtMillis, lastEvaluatedAtMillis, remainingBlockMillis);
     }
 
     public TrainingStats getTrainingStats() {
@@ -608,6 +713,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         rotationStates.remove(playerId);
         detectionStates.remove(playerId);
         lastAlertNanos.remove(playerId);
+        attackBlockUntilNanos.remove(playerId);
         TrainingSession session = trainingSessions.remove(playerId);
         if (session != null) {
             session.requester.sendMessage(ChatColor.translateAlternateColorCodes('&',
@@ -645,6 +751,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
         rotationStates.clear();
         detectionStates.clear();
         lastAlertNanos.clear();
+        attackBlockUntilNanos.clear();
         disabledAlertRecipients.clear();
         model = null;
     }
@@ -659,6 +766,18 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     private static long millisToNanos(int milliseconds) {
         return milliseconds * 1_000_000L;
+    }
+
+    public record PlayerAiInfo(
+            boolean modelReady,
+            int lastScore,
+            int averageScore,
+            int evidenceCount,
+            int detectionLevel,
+            long lastDetectedAtMillis,
+            long lastEvaluatedAtMillis,
+            long attackBlockRemainingMillis
+    ) {
     }
 
     public record TrainingResult(
@@ -711,6 +830,11 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private static final class DetectionState {
         private final ArrayDeque<ScoredHit> scores = new ArrayDeque<>();
         private int lastLevel;
+        private int lastScore;
+        private int lastAverageScore;
+        private int lastEvidenceCount;
+        private long lastDetectedAtMillis;
+        private long lastEvaluatedAtMillis;
     }
 
     private static final class TrainingSession {
