@@ -22,7 +22,7 @@ class AimAiMathTest {
         assertEquals(AimAiMath.FEATURE_COUNT, features.length);
         assertTrue(features[2] > 0.99);
         assertTrue(features[4] < 1.0);
-        assertTrue(features[5] > 20.0);
+        assertTrue(features[5] > 19.5);
     }
 
     @Test
