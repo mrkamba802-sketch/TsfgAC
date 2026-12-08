@@ -188,7 +188,7 @@ public final class AirStuckCheck implements PacketCheck {
 
         if (!packet.hasPositionChanged()) {
             packetSamples.offer(new MovementPacketSample(
-                    playerId, false, 0.0, 0.0, 0.0, packet.isOnGround(), receivedAtNanos
+                    playerId, false, false, 0.0, 0.0, 0.0, packet.isOnGround(), receivedAtNanos
             ));
             return;
         }
@@ -205,6 +205,7 @@ public final class AirStuckCheck implements PacketCheck {
 
         packetSamples.offer(new MovementPacketSample(
                 playerId,
+                false,
                 true,
                 location.getX(),
                 location.getY(),
