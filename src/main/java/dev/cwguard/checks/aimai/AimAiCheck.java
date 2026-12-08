@@ -60,6 +60,7 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final int cheatTrainingHits;
     private final int legitTrainingHits;
     private final int maximumSamplesPerClass;
+    private final int validationHoldoutPercent;
     private final int mediumScore;
     private final int highScore;
     private final int mediumEvidence;
@@ -84,12 +85,13 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final Map<UUID, DetectionState> detectionStates = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastAlertNanos = new ConcurrentHashMap<>();
     private final Map<UUID, Long> attackBlockUntilNanos = new ConcurrentHashMap<>();
-    private final List<double[]> cheatSamples = new ArrayList<>();
-    private final List<double[]> legitSamples = new ArrayList<>();
+    private final List<AimAiValidation.Sample> cheatSamples = new ArrayList<>();
+    private final List<AimAiValidation.Sample> legitSamples = new ArrayList<>();
     private final java.util.Set<UUID> disabledAlertRecipients =
             ConcurrentHashMap.newKeySet();
 
     private volatile AimAiMath.Model model;
+    private volatile AimAiValidation.Result validationResult;
     private volatile boolean active = true;
 
     public AimAiCheck(JavaPlugin plugin, ConfigurationSection config) {
@@ -104,6 +106,8 @@ public final class AimAiCheck implements PacketCheck, Listener {
         this.maximumSamplesPerClass = clamp(
                 config.getInt("training.maximum-samples-per-class", 2000),
                 Math.max(200, Math.max(cheatTrainingHits, legitTrainingHits)), 10_000);
+        this.validationHoldoutPercent = clamp(
+                config.getInt("validation.holdout-percent", 20), 5, 40);
         this.mediumScore = clamp(config.getInt("detection.medium-score", 70), 50, 100);
         this.highScore = clamp(config.getInt("detection.high-score", 85),
                 mediumScore, 100);
@@ -377,9 +381,12 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
         if (session.hits >= session.requiredHits
                 && trainingSessions.remove(attacker.getUniqueId(), session)) {
-            List<double[]> destination = session.label == TrainingLabel.CHEAT
+            List<AimAiValidation.Sample> destination = session.label == TrainingLabel.CHEAT
                     ? cheatSamples : legitSamples;
-            destination.addAll(session.samples);
+            for (double[] sample : session.samples) {
+                destination.add(new AimAiValidation.Sample(
+                        session.playerId, sample, session.label == TrainingLabel.CHEAT));
+            }
             trimSamples(destination);
             saveTrainingData();
             rebuildModel();
@@ -679,19 +686,68 @@ public final class AimAiCheck implements PacketCheck, Listener {
                 && senderPlayer.getUniqueId().equals(player.getUniqueId());
     }
 
-    private void trimSamples(List<double[]> samples) {
+    private void trimSamples(List<AimAiValidation.Sample> samples) {
         if (samples.size() > maximumSamplesPerClass) {
             samples.subList(0, samples.size() - maximumSamplesPerClass).clear();
         }
     }
 
     private void rebuildModel() {
-        if (cheatSamples.size() < cheatTrainingHits
-                || legitSamples.size() < legitTrainingHits) {
+        List<AimAiValidation.Sample> allSamples = new ArrayList<>(
+                cheatSamples.size() + legitSamples.size());
+        allSamples.addAll(cheatSamples);
+        allSamples.addAll(legitSamples);
+
+        AimAiValidation.Split split = AimAiValidation.splitByPlayer(
+                allSamples, validationHoldoutPercent);
+        // Until enough distinct players exist for a valid group holdout, keep
+        // detection operational but do not publish in-sample metrics.
+        List<AimAiValidation.Sample> trainingSamples = split.available()
+                ? split.training() : allSamples;
+
+        List<double[]> trainingCheat = featuresFor(trainingSamples, true);
+        List<double[]> trainingLegit = featuresFor(trainingSamples, false);
+        if (trainingCheat.size() < cheatTrainingHits
+                || trainingLegit.size() < legitTrainingHits) {
             model = null;
+            String reason = split.available()
+                    ? "После выделения независимых игроков не хватает обучающих образцов."
+                    : split.reason();
+            validationResult = AimAiValidation.unavailable(reason, split, mediumScore);
             return;
         }
-        model = AimAiMath.train(cheatSamples, legitSamples, K_NEAREST_NEIGHBORS);
+
+        model = AimAiMath.train(trainingCheat, trainingLegit, K_NEAREST_NEIGHBORS);
+        if (model == null) {
+            validationResult = AimAiValidation.unavailable(
+                    "Не удалось построить классификатор.", split, mediumScore);
+            return;
+        }
+
+        if (split.available()) {
+            validationResult = AimAiValidation.evaluate(model, split, mediumScore);
+        } else {
+            validationResult = AimAiValidation.unavailable(
+                    split.reason(), split, mediumScore);
+        }
+    }
+
+    private List<double[]> featuresFor(List<AimAiValidation.Sample> samples,
+                                       boolean cheat) {
+        List<double[]> features = new ArrayList<>();
+        for (AimAiValidation.Sample sample : samples) {
+            if (sample.cheat() == cheat) {
+                features.add(sample.features());
+            }
+        }
+        return features;
+    }
+
+    public AimAiValidation.Result getValidationResult() {
+        AimAiValidation.Result result = validationResult;
+        return result == null
+                ? AimAiValidation.unavailable("Проверка ещё не запускалась.", null, mediumScore)
+                : result;
     }
 
     private void loadTrainingData() {
@@ -702,26 +758,35 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
         FileConfiguration data = YamlConfiguration.loadConfiguration(trainingFile);
         int formatVersion = data.getInt("format-version", 1);
-        if (formatVersion == 2) {
-            readSamples(data.getStringList("data-v2.cheat"), cheatSamples);
-            readSamples(data.getStringList("data-v2.legit"), legitSamples);
-        } else if (data.contains("data.cheat") || data.contains("data.legit")) {
-            plugin.getLogger().info("Aim AI: legacy 7-feature training samples were preserved "
-                    + "but are not loaded by the PvP temporal model. Collect new CHEAT and LEGIT samples.");
+        if (formatVersion == 3) {
+            readSamples(data.getStringList("data-v3.cheat"), cheatSamples, true);
+            readSamples(data.getStringList("data-v3.legit"), legitSamples, false);
+        } else if (data.contains("data-v2.cheat") || data.contains("data-v2.legit")
+                || data.contains("data.cheat") || data.contains("data.legit")) {
+            plugin.getLogger().info("Aim AI: legacy training samples were preserved but "
+                    + "cannot be used for player-independent validation. Collect new CHEAT "
+                    + "and LEGIT PvP samples.");
         }
         trimSamples(cheatSamples);
         trimSamples(legitSamples);
     }
 
-    private void readSamples(List<String> encoded, List<double[]> destination) {
+    private void readSamples(List<String> encoded,
+                             List<AimAiValidation.Sample> destination,
+                             boolean cheat) {
         for (String line : encoded) {
-            String[] parts = line.split(",");
-            if (parts.length != AimAiMath.FEATURE_COUNT) {
+            int separator = line.indexOf('|');
+            if (separator <= 0 || separator == line.length() - 1) {
                 continue;
             }
-            double[] features = new double[parts.length];
-            boolean valid = true;
             try {
+                UUID playerId = UUID.fromString(line.substring(0, separator));
+                String[] parts = line.substring(separator + 1).split(",");
+                if (parts.length != AimAiMath.FEATURE_COUNT) {
+                    continue;
+                }
+                double[] features = new double[parts.length];
+                boolean valid = true;
                 for (int i = 0; i < parts.length; i++) {
                     features[i] = Double.parseDouble(parts[i]);
                     if (!Double.isFinite(features[i])) {
@@ -729,23 +794,24 @@ public final class AimAiCheck implements PacketCheck, Listener {
                         break;
                     }
                 }
-            } catch (NumberFormatException exception) {
-                valid = false;
-            }
-            if (valid) {
-                destination.add(features);
+                if (valid) {
+                    destination.add(new AimAiValidation.Sample(playerId, features, cheat));
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Invalid UUID or numeric value: skip the damaged row.
             }
         }
     }
 
     private void saveTrainingData() {
-        // Load the existing file before updating it so legacy v1 samples remain
-        // intact for backup/reference; the new model reads only data-v2.
+        // Keep legacy v1/v2 sections intact; the v3 schema stores each sample's
+        // player UUID so whole players can be reserved for independent testing.
         FileConfiguration data = YamlConfiguration.loadConfiguration(trainingFile);
-        data.set("format-version", 2);
+        data.set("format-version", 3);
         data.set("feature-count", AimAiMath.FEATURE_COUNT);
-        data.set("data-v2.cheat", encodeSamples(cheatSamples));
-        data.set("data-v2.legit", encodeSamples(legitSamples));
+        data.set("validation.holdout-percent", validationHoldoutPercent);
+        data.set("data-v3.cheat", encodeSamples(cheatSamples));
+        data.set("data-v3.legit", encodeSamples(legitSamples));
         try {
             File parent = trainingFile.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
@@ -758,14 +824,14 @@ public final class AimAiCheck implements PacketCheck, Listener {
         }
     }
 
-    private List<String> encodeSamples(List<double[]> samples) {
+    private List<String> encodeSamples(List<AimAiValidation.Sample> samples) {
         List<String> encoded = new ArrayList<>(samples.size());
-        for (double[] sample : samples) {
-            List<String> values = new ArrayList<>(sample.length);
-            for (double value : sample) {
+        for (AimAiValidation.Sample sample : samples) {
+            List<String> values = new ArrayList<>(AimAiMath.FEATURE_COUNT);
+            for (double value : sample.features()) {
                 values.add(String.format(Locale.ROOT, "%.6f", value));
             }
-            encoded.add(String.join(",", values));
+            encoded.add(sample.playerId() + "|" + String.join(",", values));
         }
         return encoded;
     }

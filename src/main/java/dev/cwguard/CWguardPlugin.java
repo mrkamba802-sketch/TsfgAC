@@ -7,6 +7,7 @@ import dev.cwguard.checks.aima.AimACheck;
 import dev.cwguard.checks.aimb.AimBCheck;
 import dev.cwguard.checks.aimc.AimCCheck;
 import dev.cwguard.checks.aimai.AimAiCheck;
+import dev.cwguard.checks.aimai.AimAiValidation;
 import dev.cwguard.checks.invhit.InvHitCheck;
 import dev.cwguard.checks.nofall.NoFallCheck;
 import dev.cwguard.checks.noweb.NoWebCheck;
@@ -597,6 +598,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"training.cheat-hits", 60},
             {"training.legit-hits", 80},
             {"training.maximum-samples-per-class", 2000},
+            {"validation.holdout-percent", 20},
             {"detection.medium-score", 70},
             {"detection.high-score", 85},
             {"detection.medium-evidence", 4},
@@ -806,6 +808,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 sendAimAiInfo(sender);
                 return true;
             }
+            if (args.length == 2 && args[1].equalsIgnoreCase("validate")) {
+                if (!sender.hasPermission("cwguard.admin")) {
+                    sender.sendMessage("§cНужно право cwguard.admin.");
+                    return true;
+                }
+                sendAimAiValidation(sender);
+                return true;
+            }
             sendAiHelp(sender);
             return true;
         }
@@ -908,7 +918,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             org.bukkit.entity.Player target = getServer().getPlayerExact(args[2]);
             if (target == null) {
                 sender.sendMessage("§cИгрок §f" + args[2] + " §cне найден или не в сети.");
-                sender.sendMessage("§7Размечается стиль боя указанного игрока; целями его ударов могут быть любые сущности.");
+                sender.sendMessage("§7Обучение учитывает только успешные PvP-удары указанного игрока.");
                 return true;
             }
             AimAiCheck.TrainingLabel trainingLabel = args[1].equalsIgnoreCase("cheat")
@@ -1017,6 +1027,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("§f/cwguard start legit <игрок> §8— обучить метке LEGIT");
         sender.sendMessage("§f/cwguard stop <игрок> §8— остановить обучение игрока");
         sender.sendMessage("§f/cwguard ai info §8— статистика образцов и состояние модели");
+        sender.sendMessage("§f/cwguard ai validate §8— независимая проверка на отложенных игроках");
         sender.sendMessage("§f/cwguard train ai §8— переобучить модель без перезапуска сервера");
         sender.sendMessage("");
         sender.sendMessage("§7FakeHit:");
@@ -1033,6 +1044,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         sender.sendMessage("");
         sender.sendMessage("§8§m------------- §bAim AI §8§m-------------");
         sender.sendMessage("§f/cwguard ai info §8— количество сохранённых образцов, прогресс и модель");
+        sender.sendMessage("§f/cwguard ai validate §8— независимая проверка на отложенных игроках");
         sender.sendMessage("§f/cwguard train ai §8— вручную переобучить модель на завершённых сессиях");
         sender.sendMessage("§f/cwguard start cheat <игрок> §8— сбор примеров с меткой CHEAT");
         sender.sendMessage("§f/cwguard start legit <игрок> §8— сбор примеров с меткой LEGIT");
@@ -1080,6 +1092,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 ? "§aГОТОВА §8(классификация включена)"
                 : "§eЕЩЁ НЕ ГОТОВА §8(нужны обе выборки)"));
         sender.sendMessage("§7Режим данных: §fPvP §8| §7Признаки: §f16 §8(повороты, тайминги, сопровождение цели)");
+        sendAimAiValidation(sender);
 
         if (stats.activeSessions().isEmpty()) {
             sender.sendMessage("§7Активные сессии: §8нет");
@@ -1099,6 +1112,51 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
 
         sender.sendMessage("§7Файл данных: §fplugins/CWguard/aim-ai/training-data.yml");
+        sender.sendMessage("§8§m-----------------------------------------------");
+    }
+
+
+    private void sendAimAiValidation(CommandSender sender) {
+        if (aimAiCheck == null) {
+            sender.sendMessage("§cAim AI отключён.");
+            return;
+        }
+
+        AimAiValidation.Result result = aimAiCheck.getValidationResult();
+        sender.sendMessage("");
+        sender.sendMessage("§8§m------------- §bAim AI Validation §8§m-------------");
+        sender.sendMessage("§7Разделение: §fпо UUID игрока §8| §7Порог: §f"
+                + result.scoreThreshold() + "%");
+        sender.sendMessage("§7Игроки: обучение §f" + result.trainingPlayers()
+                + " §8| §7тест §f" + result.validationPlayers());
+        sender.sendMessage("§7Образцы: обучение CHEAT §f" + result.trainingCheatSamples()
+                + "§7, LEGIT §f" + result.trainingLegitSamples());
+        sender.sendMessage("§7Тест: CHEAT §f" + result.validationCheatSamples()
+                + "§7, LEGIT §f" + result.validationLegitSamples());
+
+        if (!result.available()) {
+            sender.sendMessage("§eНезависимая проверка пока недоступна.");
+            sender.sendMessage("§7" + result.reason());
+            sender.sendMessage("§7Для метрик нужны разные игроки в обеих группах.");
+        } else {
+            sender.sendMessage("§aНезависимая проверка готова.");
+            sender.sendMessage("§7Accuracy: §f" + String.format(Locale.ROOT, "%.1f%%",
+                    result.accuracy() * 100.0)
+                    + " §8| §7Precision: §f" + String.format(Locale.ROOT, "%.1f%%",
+                    result.precision() * 100.0));
+            sender.sendMessage("§7Recall: §f" + String.format(Locale.ROOT, "%.1f%%",
+                    result.recall() * 100.0)
+                    + " §8| §7F1: §f" + String.format(Locale.ROOT, "%.1f%%",
+                    result.f1() * 100.0));
+            sender.sendMessage("§7False Positive Rate: §f"
+                    + String.format(Locale.ROOT, "%.1f%%",
+                    result.falsePositiveRate() * 100.0));
+            sender.sendMessage("§7TP: §f" + result.truePositives()
+                    + " §8| §7FP: §f" + result.falsePositives()
+                    + " §8| §7TN: §f" + result.trueNegatives()
+                    + " §8| §7FN: §f" + result.falseNegatives());
+            sender.sendMessage("§8Тестовые игроки не участвуют в рабочей модели.");
+        }
         sender.sendMessage("§8§m-----------------------------------------------");
     }
 
@@ -1138,7 +1196,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (admin && args[0].equalsIgnoreCase("start")) {
                 candidates.addAll(List.of("cheat", "legit"));
             } else if (admin && args[0].equalsIgnoreCase("ai")) {
-                candidates.addAll(List.of("info", "help"));
+                candidates.addAll(List.of("info", "validate", "help"));
             } else if (admin && args[0].equalsIgnoreCase("train")) {
                 candidates.add("ai");
             } else if (admin && args[0].equalsIgnoreCase("vl")) {

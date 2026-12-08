@@ -448,6 +448,10 @@ aim-ai:
     cheat-hits: 60
     legit-hits: 80
     maximum-samples-per-class: 2000
+  validation:
+    # Percentage of unique players reserved for holdout evaluation.
+    # The same player can never occur in both training and validation.
+    holdout-percent: 20
   detection:
     medium-score: 70
     high-score: 85
