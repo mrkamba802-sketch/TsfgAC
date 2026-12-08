@@ -7,13 +7,14 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `FakeHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses.
+- FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 
 ## Dependencies
 
@@ -27,7 +28,7 @@ Requirements: JDK 21+ and Maven 3.9+.
 mvn clean verify
 ```
 
-The plugin JAR is created under `target/cwguard-0.1.0-SNAPSHOT.jar`.
+The plugin JAR is created under `target/CWguard-1.1.9.jar`.
 
 ## Installation
 
@@ -44,6 +45,16 @@ Grant staff alert permission with:
 ```
 
 The default config already enables alerts for operators.
+
+Manual FakeHit testing (requires `cwguard.admin`):
+
+```text
+/cwguard spawn bot 1s
+/cwguard spawn bot 5m
+/cwguard spawn bot 1h
+```
+
+The command creates one visible client-only bot for the command sender. It follows the sender until the requested duration expires; valid units are `s`, `m`, and `h` (maximum seven days). An active bot cannot be duplicated for the same player.
 
 ## Alert format
 
