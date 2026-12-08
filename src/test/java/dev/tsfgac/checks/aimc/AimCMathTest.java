@@ -49,7 +49,7 @@ class AimCMathTest {
                 new AimCMath.RotationSample(179.0f, 0.0f, time + 80_000_000L),
                 new AimCMath.RotationSample(-179.5f, 0.0f, time + 120_000_000L)
         );
-        AimCMath.Metrics metrics = AimCMath.analyze(samples, 179.5, 0.0);
+        AimCMath.Metrics metrics = AimCMath.analyze(samples, -179.5, 0.0);
         assertTrue(metrics.totalRotation() < 12.0);
         assertTrue(metrics.finalError() < 0.01);
     }
