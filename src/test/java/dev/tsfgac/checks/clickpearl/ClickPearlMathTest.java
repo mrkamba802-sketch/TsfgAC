@@ -48,6 +48,17 @@ class ClickPearlMathTest {
         assertFalse(ClickPearlMath.isRecent(1_000_000_000L, 1_100_000_000L, 250_000_000L));
     }
 
+
+    @Test
+    void packetInventoryPearlSwapIsRecognizedImmediately() {
+        assertTrue(ClickPearlMath.isRecent(1_000_000_000L, 999_000_000L, 500_000_000L));
+    }
+
+    @Test
+    void oldInventoryPearlSwapDoesNotBlockLaterUse() {
+        assertFalse(ClickPearlMath.isRecent(2_000_000_000L, 1_000_000_000L, 500_000_000L));
+    }
+
     @Test
     void negativeElapsedTimeIsNeverTreatedAsStable() {
         assertFalse(ClickPearlMath.isSelectionStable(-1L, 75_000_000L));

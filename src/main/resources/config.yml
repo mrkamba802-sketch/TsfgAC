@@ -338,7 +338,7 @@ checks:
     # A stable selected slot is allowed; offhand pearl use is allowed by default.
     minimum-held-time-ms: 100
     # Block pearl use shortly after a player-inventory click (including packet-only inventory swaps).
-    inventory-click-window-ms: 350
+    inventory-click-window-ms: 500
     # Also catches quick slot -> pearl -> previous-slot packet sequences.
     rapid-slot-swap-window-ms: 250
     allow-offhand: true

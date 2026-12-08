@@ -363,8 +363,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             clickPearlConfig.set("enabled", true);
             clickPearlConfig.set("check-name", "ClickPearl");
             clickPearlConfig.set("minimum-held-time-ms", 100);
-            clickPearlConfig.set("inventory-click-window-ms", 350);
-            clickPearlConfig.set("rapid-slot-swap-window-ms", 250);
+            clickPearlConfig.set("inventory-click-window-ms", 500);
+            clickPearlConfig.set("rapid-slot-swap-window-ms", 300);
             clickPearlConfig.set("allow-offhand", true);
             clickPearlConfig.set("debug.enabled", false);
         }
@@ -377,11 +377,19 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("inventory-click-window-ms")) {
-            clickPearlConfig.set("inventory-click-window-ms", 350);
+            clickPearlConfig.set("inventory-click-window-ms", 500);
+            clickPearlConfigChanged = true;
+        }
+        if (clickPearlConfig.getLong("inventory-click-window-ms", 500L) == 350L) {
+            clickPearlConfig.set("inventory-click-window-ms", 500);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("rapid-slot-swap-window-ms")) {
-            clickPearlConfig.set("rapid-slot-swap-window-ms", 250);
+            clickPearlConfig.set("rapid-slot-swap-window-ms", 300);
+            clickPearlConfigChanged = true;
+        }
+        if (clickPearlConfig.getLong("rapid-slot-swap-window-ms", 300L) == 250L) {
+            clickPearlConfig.set("rapid-slot-swap-window-ms", 300);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("allow-offhand")) {

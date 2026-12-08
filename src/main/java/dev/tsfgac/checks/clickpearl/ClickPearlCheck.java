@@ -2,18 +2,23 @@ package dev.tsfgac.checks.clickpearl;
 
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClickWindow;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerBlockPlacement;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUseItem;
 import dev.tsfgac.alerts.AlertManager;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.EnderPearl;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -24,18 +29,23 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Prevents ender pearls from being used through short-lived hotbar or
- * inventory swaps. The server cannot identify a client's keybind directly,
- * so the check enforces a stable main-hand selection before allowing use.
+ * Enforces that an ender pearl is actually held before it is thrown.
+ *
+ * The packet layer cancels suspicious use packets before the Minecraft server
+ * processes them. Bukkit interaction and projectile events are additional
+ * safeguards. Packet callbacks never access Bukkit player/world state.
  */
 public final class ClickPearlCheck implements Listener, PacketCheck {
+
+    private static final long LAUNCH_AUTHORIZATION_NANOS = 300_000_000L;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -47,10 +57,16 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     private final boolean allowOffhand;
     private final boolean debug;
 
-    // Bukkit events are handled on the main server thread.
-    private final Map<UUID, HeldSlotState> heldSlots = new HashMap<>();
-    // Packet callbacks run off-thread; only immutable timestamps/slot ids are stored here.
+    // Bukkit-owned state; accessed only on the server thread.
+    private final Map<UUID, HeldSlotState> heldSlots = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> authorizedPearlLaunches = new ConcurrentHashMap<>();
+
+    // Packet thread-safe state. The hotbar mask is refreshed from Bukkit on the
+    // main thread and is only read in PacketEvents callbacks.
     private final Map<UUID, PacketActivity> packetActivity = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> hotbarPearlMasks = new ConcurrentHashMap<>();
+
+    private BukkitTask snapshotTask;
 
     public ClickPearlCheck(
             JavaPlugin plugin,
@@ -65,26 +81,40 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         );
         this.minimumHeldTimeNanos = minimumHeldTimeMillis * 1_000_000L;
         this.inventoryClickWindowNanos = Math.max(
-                0L, Math.min(2000L, config.getLong("inventory-click-window-ms", 350L))
+                0L, Math.min(2000L, config.getLong("inventory-click-window-ms", 500L))
         ) * 1_000_000L;
         this.rapidSlotSwapWindowNanos = Math.max(
-                0L, Math.min(2000L, config.getLong("rapid-slot-swap-window-ms", 250L))
+                0L, Math.min(2000L, config.getLong("rapid-slot-swap-window-ms", 300L))
         ) * 1_000_000L;
         this.allowOffhand = config.getBoolean("allow-offhand", true);
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
         this.debug = debugSection != null && debugSection.getBoolean("enabled", false);
+
+        // Refresh the server-authoritative hotbar item snapshot once per tick.
+        // This lets the packet callback identify a selected pearl without
+        // touching Bukkit inventory APIs from the Netty thread.
+        this.snapshotTask = plugin.getServer().getScheduler().runTaskTimer(
+                plugin,
+                () -> {
+                    for (Player player : plugin.getServer().getOnlinePlayers()) {
+                        refreshHotbarPearlMask(player);
+                    }
+                },
+                1L,
+                1L
+        );
     }
 
-
     /**
-     * Tracks raw serverbound slot and container-click packets. Bukkit inventory
-     * events alone are not sufficient for clients that batch several inventory
-     * actions and an item-use packet in one network burst.
-     *
-     * Do not access Bukkit state here: PacketEvents calls this on its network thread.
+     * Handles slot changes and inventory actions, then cancels the actual
+     * serverbound item-use packet when a pearl was just selected or moved.
      */
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
+        if (event.isCancelled()) {
+            return;
+        }
+
         UUID playerId = event.getUser().getUUID();
         if (playerId == null) {
             return;
@@ -92,46 +122,160 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
 
         long now = System.nanoTime();
         if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
-            int slot = new WrapperPlayClientHeldItemChange(event).getSlot();
-            if (slot < 0 || slot > 8) {
-                return;
-            }
-
-            packetActivity.compute(playerId, (ignored, previous) -> {
-                long rapidSwapUntil = previous == null ? 0L : previous.rapidSwapUntilNanos();
-                if (previous != null
-                        && previous.lastRequestedSlot() != slot
-                        && ClickPearlMath.isRecent(
-                                now,
-                                previous.lastSlotChangeNanos(),
-                                rapidSlotSwapWindowNanos
-                        )) {
-                    rapidSwapUntil = now + rapidSlotSwapWindowNanos;
-                }
-
-                return new PacketActivity(
-                        slot,
-                        now,
-                        rapidSwapUntil,
-                        previous == null ? 0L : previous.lastInventoryClickNanos(),
-                        previous == null ? -1 : previous.lastInventoryWindowId(),
-                        previous == null ? -1 : previous.lastInventorySlot()
-                );
-            });
+            handleHeldItemChange(playerId, now, new WrapperPlayClientHeldItemChange(event).getSlot());
             return;
         }
 
         if (event.getPacketType() == PacketType.Play.Client.CLICK_WINDOW) {
-            WrapperPlayClientClickWindow click = new WrapperPlayClientClickWindow(event);
-            packetActivity.compute(playerId, (ignored, previous) -> new PacketActivity(
-                    previous == null ? -1 : previous.lastRequestedSlot(),
-                    previous == null ? 0L : previous.lastSlotChangeNanos(),
-                    previous == null ? 0L : previous.rapidSwapUntilNanos(),
-                    now,
-                    click.getWindowId(),
-                    click.getSlot()
-            ));
+            handleClickWindow(playerId, now, new WrapperPlayClientClickWindow(event));
+            return;
         }
+
+        if (event.getPacketType() == PacketType.Play.Client.USE_ITEM) {
+            handleUsePacket(event, playerId, now, new WrapperPlayClientUseItem(event).getHand());
+            return;
+        }
+
+        if (event.getPacketType() == PacketType.Play.Client.PLAYER_BLOCK_PLACEMENT) {
+            handleUsePacket(
+                    event,
+                    playerId,
+                    now,
+                    new WrapperPlayClientPlayerBlockPlacement(event).getHand()
+            );
+        }
+    }
+
+    private void handleHeldItemChange(UUID playerId, long now, int slot) {
+        if (slot < 0 || slot > 8) {
+            return;
+        }
+
+        boolean selectedSlotContainsPearl =
+                (hotbarPearlMasks.getOrDefault(playerId, 0) & (1 << slot)) != 0;
+
+        packetActivity.compute(playerId, (ignored, previous) -> {
+            PacketActivity old = previous == null ? PacketActivity.empty() : previous;
+            long rapidSwapUntil = old.rapidSwapUntilNanos();
+            if (old.lastRequestedSlot() >= 0
+                    && old.lastRequestedSlot() != slot
+                    && ClickPearlMath.isRecent(now, old.lastSlotChangeNanos(), rapidSlotSwapWindowNanos)) {
+                rapidSwapUntil = now + rapidSlotSwapWindowNanos;
+            }
+
+            return new PacketActivity(
+                    slot,
+                    now,
+                    selectedSlotContainsPearl ? now : 0L,
+                    rapidSwapUntil,
+                    old.lastInventoryClickNanos(),
+                    old.lastPearlInventoryActionNanos(),
+                    old.lastInventoryWindowId(),
+                    old.lastInventorySlot(),
+                    old.lastInventoryClickType()
+            );
+        });
+    }
+
+    private void handleClickWindow(UUID playerId, long now, WrapperPlayClientClickWindow click) {
+        boolean touchedPearl = clickTouchesPearl(click);
+        packetActivity.compute(playerId, (ignored, previous) -> {
+            PacketActivity old = previous == null ? PacketActivity.empty() : previous;
+            return new PacketActivity(
+                    old.lastRequestedSlot(),
+                    old.lastSlotChangeNanos(),
+                    old.lastPearlSlotSelectionNanos(),
+                    old.rapidSwapUntilNanos(),
+                    now,
+                    touchedPearl ? now : old.lastPearlInventoryActionNanos(),
+                    click.getWindowId(),
+                    click.getSlot(),
+                    click.getWindowClickType().name()
+            );
+        });
+    }
+
+    private void handleUsePacket(
+            PacketReceiveEvent event,
+            UUID playerId,
+            long now,
+            InteractionHand hand
+    ) {
+        if (hand == InteractionHand.OFF_HAND && allowOffhand) {
+            return;
+        }
+
+        PacketActivity activity = packetActivity.get(playerId);
+        if (activity == null) {
+            return;
+        }
+
+        boolean recentPearlInventoryAction = ClickPearlMath.isRecent(
+                now,
+                activity.lastPearlInventoryActionNanos(),
+                inventoryClickWindowNanos
+        );
+        boolean recentPearlSlotSelection = ClickPearlMath.isRecent(
+                now,
+                activity.lastPearlSlotSelectionNanos(),
+                minimumHeldTimeNanos
+        );
+        boolean rapidSwapWithPearlSelected = activity.rapidSwapUntilNanos() >= now
+                && recentPearlSlotSelection;
+
+        if (!recentPearlInventoryAction
+                && !recentPearlSlotSelection
+                && !rapidSwapWithPearlSelected) {
+            return;
+        }
+
+        // PacketReceiveEvent is cancellable: this prevents the server from
+        // processing the use action at all, rather than cancelling after launch.
+        event.setCancelled(true);
+
+        String reason = recentPearlInventoryAction
+                ? "inventory-pearl-swap"
+                : rapidSwapWithPearlSelected ? "rapid-pearl-slot-swap" : "quick-pearl-slot";
+        long clickAgeMillis = activity.lastPearlInventoryActionNanos() <= 0L
+                ? -1L
+                : Math.max(0L, (now - activity.lastPearlInventoryActionNanos()) / 1_000_000L);
+        String details = "&7hand=&e" + hand.name()
+                + " &7reason=&c" + reason
+                + " &7clickAgeMs=&e" + clickAgeMillis
+                + " &7window=&f" + activity.lastInventoryWindowId()
+                + " &7slot=&f" + activity.lastInventorySlot()
+                + " &7clickType=&f" + activity.lastInventoryClickType();
+
+        queueViolation(playerId, details, "packet-cancelled", reason);
+    }
+
+    private boolean clickTouchesPearl(WrapperPlayClientClickWindow click) {
+        if (isPacketPearl(click.getCarriedItemStack())) {
+            return true;
+        }
+
+        Optional<Map<Integer, Optional<com.github.retrooper.packetevents.protocol.item.ItemStack>>> changedSlots =
+                click.getSlots();
+        if (changedSlots.isEmpty()) {
+            return false;
+        }
+
+        for (Optional<com.github.retrooper.packetevents.protocol.item.ItemStack> stack
+                : changedSlots.get().values()) {
+            if (stack != null && stack.isPresent() && isPacketPearl(stack.get())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPacketPearl(
+            com.github.retrooper.packetevents.protocol.item.ItemStack item
+    ) {
+        return item != null
+                && !item.isEmpty()
+                && item.getType() != null
+                && "minecraft:ender_pearl".equals(item.getType().getName());
     }
 
     public void initialize(Player player) {
@@ -139,12 +283,22 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return;
         }
 
-        // A slot already selected when the plugin starts is considered stable.
         long now = System.nanoTime();
         heldSlots.put(player.getUniqueId(), new HeldSlotState(
                 player.getInventory().getHeldItemSlot(),
                 now - minimumHeldTimeNanos
         ));
+        refreshHotbarPearlMask(player);
+    }
+
+    private void refreshHotbarPearlMask(Player player) {
+        int mask = 0;
+        for (int slot = 0; slot < 9; slot++) {
+            if (isPearl(player.getInventory().getItem(slot))) {
+                mask |= (1 << slot);
+            }
+        }
+        hotbarPearlMasks.put(player.getUniqueId(), mask);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -154,35 +308,27 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onHeldSlotChange(PlayerItemHeldEvent event) {
-        heldSlots.put(
-                event.getPlayer().getUniqueId(),
-                new HeldSlotState(event.getNewSlot(), System.nanoTime())
-        );
+        Player player = event.getPlayer();
+        heldSlots.put(player.getUniqueId(), new HeldSlotState(event.getNewSlot(), System.nanoTime()));
+        refreshHotbarPearlMask(player);
     }
 
-    /**
-     * Inventory number-key swaps can put a pearl into the currently selected
-     * hotbar slot without a PlayerItemHeldEvent. Mark those swaps as transient
-     * too, so the following use packet cannot throw the pearl immediately.
-     */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) {
             return;
         }
 
-        int selectedSlot = player.getInventory().getHeldItemSlot();
-        boolean selectedHotbarAffected = event.getClick() == ClickType.NUMBER_KEY
-                ? event.getHotbarButton() == selectedSlot
-                : event.getClickedInventory() == player.getInventory()
-                && event.getSlot() == selectedSlot + 27;
-
-        if (!selectedHotbarAffected
-                || (!isPearl(event.getCurrentItem()) && !isPearl(event.getCursor()))) {
-            return;
+        if (isPearl(event.getCurrentItem()) || isPearl(event.getCursor())) {
+            markPearlInventoryAction(player, event.getView().getTopInventory().getSize(), event.getSlot());
         }
 
-        markSlotTransient(player, selectedSlot);
+        // Refresh after the inventory transaction has completed.
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            if (player.isOnline()) {
+                refreshHotbarPearlMask(player);
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -191,13 +337,38 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return;
         }
 
-        int selectedSlot = player.getInventory().getHeldItemSlot();
-        int rawSelectedHotbarSlot = event.getView().getTopInventory().getSize()
-                + 27 + selectedSlot;
-        ItemStack replacement = event.getNewItems().get(rawSelectedHotbarSlot);
-        if (isPearl(replacement)) {
-            markSlotTransient(player, selectedSlot);
+        boolean touchesPearl = event.getOldCursor() != null && isPearl(event.getOldCursor());
+        if (!touchesPearl) {
+            touchesPearl = event.getNewItems().values().stream().anyMatch(this::isPearl);
         }
+        if (touchesPearl) {
+            markPearlInventoryAction(player, event.getView().getTopInventory().getSize(), -1);
+        }
+
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            if (player.isOnline()) {
+                refreshHotbarPearlMask(player);
+            }
+        });
+    }
+
+    private void markPearlInventoryAction(Player player, int windowId, int slot) {
+        long now = System.nanoTime();
+        UUID playerId = player.getUniqueId();
+        packetActivity.compute(playerId, (ignored, previous) -> {
+            PacketActivity old = previous == null ? PacketActivity.empty() : previous;
+            return new PacketActivity(
+                    old.lastRequestedSlot(),
+                    old.lastSlotChangeNanos(),
+                    old.lastPearlSlotSelectionNanos(),
+                    old.rapidSwapUntilNanos(),
+                    now,
+                    now,
+                    windowId,
+                    slot,
+                    "BUKKIT_INVENTORY"
+            );
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -211,89 +382,127 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         }
 
         EquipmentSlot hand = event.getHand();
-        if (hand == null) {
-            return;
-        }
-        if (hand == EquipmentSlot.OFF_HAND && allowOffhand) {
-            return;
-        }
-        if (hand != EquipmentSlot.HAND && hand != EquipmentSlot.OFF_HAND) {
+        if (hand == null || (hand != EquipmentSlot.HAND && hand != EquipmentSlot.OFF_HAND)) {
             return;
         }
 
         Player player = event.getPlayer();
+        UUID playerId = player.getUniqueId();
         long now = System.nanoTime();
-        int selectedSlot = player.getInventory().getHeldItemSlot();
-        HeldSlotState state = heldSlots.get(player.getUniqueId());
-
-        if (state == null || state.slot() != selectedSlot) {
-            // Unknown state is not treated as a transient selection.
-            state = new HeldSlotState(selectedSlot, now - minimumHeldTimeNanos);
-            heldSlots.put(player.getUniqueId(), state);
-        }
-
-        long heldForNanos = now - state.selectedAtNanos();
-        PacketActivity packets = packetActivity.get(player.getUniqueId());
-
-        boolean bukkitSlotChangedRecently =
-                !ClickPearlMath.isSelectionStable(heldForNanos, minimumHeldTimeNanos);
-        boolean packetSlotChangedRecently = packets != null
-                && packets.lastRequestedSlot() == selectedSlot
-                && ClickPearlMath.isRecent(
-                        now,
-                        packets.lastSlotChangeNanos(),
-                        minimumHeldTimeNanos
-                );
-        boolean rapidPacketSlotSwap = packets != null
-                && packets.rapidSwapUntilNanos() >= now;
-        boolean recentInventoryPacketClick = packets != null
-                && ClickPearlMath.isRecent(
-                        now,
-                        packets.lastInventoryClickNanos(),
-                        inventoryClickWindowNanos
-                );
-
-        if (!bukkitSlotChangedRecently
-                && !packetSlotChangedRecently
-                && !rapidPacketSlotSwap
-                && !recentInventoryPacketClick) {
+        if (hand == EquipmentSlot.OFF_HAND && allowOffhand) {
+            authorizePearlLaunch(playerId, now);
             return;
         }
 
-        event.setUseInteractedBlock(Event.Result.DENY);
-        event.setUseItemInHand(Event.Result.DENY);
-        event.setCancelled(true);
-
-        double heldForMillis = Math.max(0.0, heldForNanos / 1_000_000.0);
-        String reason = rapidPacketSlotSwap ? "rapid-packet-slot-swap"
-                : recentInventoryPacketClick ? "inventory-click-packet"
-                : packetSlotChangedRecently ? "packet-slot-change"
-                : "bukkit-slot-change";
-        long inventoryClickAgeMillis = packets == null || packets.lastInventoryClickNanos() <= 0L
-                ? -1L : Math.max(0L, (now - packets.lastInventoryClickNanos()) / 1_000_000L);
-        String details = "&7hand=&e" + hand.name()
-                + " &7slot=&f" + selectedSlot
-                + " &7heldMs=&e" + String.format(java.util.Locale.ROOT, "%.1f", heldForMillis)
-                + " &7requiredMs=&f" + minimumHeldTimeMillis
-                + " &7packetClickAgeMs=&e" + inventoryClickAgeMillis
-                + " &7clickWindow=&f" + (packets == null ? -1 : packets.lastInventoryWindowId())
-                + " &7clickSlot=&f" + (packets == null ? -1 : packets.lastInventorySlot())
-                + " &7reason=&c" + reason;
-        int violations = alerts.recordViolation(player, checkName, details);
-
-        if (debug) {
-            plugin.getLogger().info(
-                    "[CWguard debug] " + player.getName()
-                            + " check=" + checkName
-                            + " vl=" + violations
-                            + " hand=" + hand
-                            + " slot=" + selectedSlot
-                            + " heldMs=" + heldForMillis
-                            + " requiredMs=" + minimumHeldTimeMillis
-                            + " reason=" + reason
-                            + " inventoryClickAgeMs=" + inventoryClickAgeMillis
-            );
+        int selectedSlot = player.getInventory().getHeldItemSlot();
+        HeldSlotState slotState = heldSlots.get(playerId);
+        if (slotState == null || slotState.slot() != selectedSlot) {
+            slotState = new HeldSlotState(selectedSlot, now - minimumHeldTimeNanos);
+            heldSlots.put(playerId, slotState);
         }
+
+        PacketActivity activity = packetActivity.get(playerId);
+        boolean recentPacketSwap = hasRecentPearlPacketAction(activity, now);
+        long heldForNanos = now - slotState.selectedAtNanos();
+        boolean slotTooNew = !ClickPearlMath.isSelectionStable(heldForNanos, minimumHeldTimeNanos);
+
+        if (recentPacketSwap || slotTooNew) {
+            event.setUseInteractedBlock(Event.Result.DENY);
+            event.setUseItemInHand(Event.Result.DENY);
+            event.setCancelled(true);
+
+            String reason = recentPacketSwap ? "packet-inventory-swap" : "quick-slot-change";
+            String details = "&7hand=" + hand.name()
+                    + " &7slot=&f" + selectedSlot
+                    + " &7heldMs=&e" + String.format(java.util.Locale.ROOT, "%.1f", heldForNanos / 1_000_000.0)
+                    + " &7reason=&c" + reason;
+            int violations = alerts.recordViolation(player, checkName, details);
+
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " vl=" + violations
+                        + " hand=" + hand
+                        + " slot=" + selectedSlot
+                        + " heldNanos=" + heldForNanos
+                        + " packetSwap=" + recentPacketSwap);
+            }
+            return;
+        }
+
+        authorizePearlLaunch(playerId, now);
+    }
+
+    private boolean hasRecentPearlPacketAction(PacketActivity activity, long now) {
+        if (activity == null) {
+            return false;
+        }
+        return ClickPearlMath.isRecent(
+                        now,
+                        activity.lastPearlInventoryActionNanos(),
+                        inventoryClickWindowNanos
+                )
+                || ClickPearlMath.isRecent(
+                        now,
+                        activity.lastPearlSlotSelectionNanos(),
+                        minimumHeldTimeNanos
+                )
+                || (activity.rapidSwapUntilNanos() >= now
+                        && ClickPearlMath.isRecent(
+                                now,
+                                activity.lastPearlSlotSelectionNanos(),
+                                rapidSlotSwapWindowNanos
+                        ));
+    }
+
+    /**
+     * Last-resort guard: a player-fired EnderPearl must have a matching, very
+     * recent allowed PlayerInteractEvent. This catches client mods that bypass
+     * the expected interaction path but still ask the server to spawn a pearl.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPearlProjectileLaunch(ProjectileLaunchEvent event) {
+        if (!(event.getEntity() instanceof EnderPearl pearl)
+                || !(pearl.getShooter() instanceof Player player)) {
+            return;
+        }
+
+        UUID playerId = player.getUniqueId();
+        Long authorizationUntil = authorizedPearlLaunches.remove(playerId);
+        long now = System.nanoTime();
+        if (authorizationUntil != null && now <= authorizationUntil) {
+            return;
+        }
+
+        event.setCancelled(true);
+        queueViolation(
+                playerId,
+                "&7reason=&cprojectile-without-hand-use &7projectile=&fEnderPearl",
+                "projectile-cancelled",
+                "projectile-without-hand-use"
+        );
+    }
+
+    private void authorizePearlLaunch(UUID playerId, long now) {
+        authorizedPearlLaunches.put(playerId, now + LAUNCH_AUTHORIZATION_NANOS);
+    }
+
+    private void queueViolation(UUID playerId, String details, String action, String reason) {
+        if (debug) {
+            plugin.getLogger().info("[CWguard debug] uuid=" + playerId
+                    + " check=" + checkName
+                    + " action=" + action
+                    + " reason=" + reason
+                    + " details=" + details);
+        }
+
+        // AlertManager uses Bukkit scheduler/player APIs and must run on main.
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            Player player = plugin.getServer().getPlayer(playerId);
+            if (player != null && player.isOnline()) {
+                alerts.recordViolation(player, checkName, details);
+            }
+        });
     }
 
     @EventHandler
@@ -301,15 +510,19 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         UUID playerId = event.getPlayer().getUniqueId();
         heldSlots.remove(playerId);
         packetActivity.remove(playerId);
+        hotbarPearlMasks.remove(playerId);
+        authorizedPearlLaunches.remove(playerId);
     }
 
     public void clear() {
         heldSlots.clear();
         packetActivity.clear();
-    }
-
-    private void markSlotTransient(Player player, int slot) {
-        heldSlots.put(player.getUniqueId(), new HeldSlotState(slot, System.nanoTime()));
+        hotbarPearlMasks.clear();
+        authorizedPearlLaunches.clear();
+        if (snapshotTask != null) {
+            snapshotTask.cancel();
+            snapshotTask = null;
+        }
     }
 
     private static boolean isPearl(ItemStack item) {
@@ -322,10 +535,16 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     private record PacketActivity(
             int lastRequestedSlot,
             long lastSlotChangeNanos,
+            long lastPearlSlotSelectionNanos,
             long rapidSwapUntilNanos,
             long lastInventoryClickNanos,
+            long lastPearlInventoryActionNanos,
             int lastInventoryWindowId,
-            int lastInventorySlot
+            int lastInventorySlot,
+            String lastInventoryClickType
     ) {
+        private static PacketActivity empty() {
+            return new PacketActivity(-1, 0L, 0L, 0L, 0L, 0L, -1, -1, "none");
+        }
     }
 }
