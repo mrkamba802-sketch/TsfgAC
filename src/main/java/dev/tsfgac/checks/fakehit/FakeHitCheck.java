@@ -375,9 +375,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
         updateFollowHeading(activeBot, activeBot.latestYaw);
         Location next = getBotLocation(base, activeBot);
 
-        double deltaX = next.getX() - activeBot.x;
-        double deltaY = next.getY() - activeBot.y;
-        double deltaZ = next.getZ() - activeBot.z;
+        double deltaX = next.getX() - activeBot.bot.x;
+        double deltaY = next.getY() - activeBot.bot.y;
+        double deltaZ = next.getZ() - activeBot.bot.z;
         double distanceSquared = deltaX * deltaX
                 + deltaY * deltaY + deltaZ * deltaZ;
 
@@ -412,9 +412,9 @@ public final class FakeHitCheck implements PacketCheck, Listener {
             );
         }
 
-        activeBot.x = next.getX();
-        activeBot.y = next.getY();
-        activeBot.z = next.getZ();
+        activeBot.bot.x = next.getX();
+        activeBot.bot.y = next.getY();
+        activeBot.bot.z = next.getZ();
         activeBot.lastSentYaw = next.getYaw();
     }
 
