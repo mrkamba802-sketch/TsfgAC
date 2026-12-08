@@ -398,3 +398,33 @@ checks:
 
     debug:
       enabled: false
+
+  aim-c:
+    enabled: true
+    check-name: "Aim-C"
+    # Short multi-packet corrections that repeatedly converge on an attacked target.
+    analysis-window-ms: 280
+    minimum-window-ms: 50
+    maximum-window-ms: 260
+    minimum-samples: 4
+    minimum-total-rotation: 5.0
+    maximum-total-rotation: 35.0
+    maximum-single-step: 12.0
+    minimum-start-error: 7.0
+    maximum-final-error: 1.25
+    minimum-improvement: 6.0
+    minimum-monotonic-ratio: 0.90
+    maximum-target-distance: 6.0
+    evidence-window-ms: 8000
+    required-events: 3
+    minimum-distinct-targets: 2
+    minimum-event-interval-ms: 300
+    debug:
+      enabled: false
+
+  inv-hit:
+    enabled: true
+    check-name: "InvHit"
+    alert-cooldown-ms: 1500
+    debug:
+      enabled: false

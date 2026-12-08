@@ -1,6 +1,7 @@
 package dev.tsfgac.checks;
 
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.event.PacketSendEvent;
 
 /**
  * Contract for all packet-based checks.
@@ -12,4 +13,8 @@ import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 public interface PacketCheck {
 
     void onPacketReceive(PacketReceiveEvent event);
+
+    /** Optional handler for server-to-client packets. */
+    default void onPacketSend(PacketSendEvent event) {
+    }
 }

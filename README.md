@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -21,6 +21,8 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
 - Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis; GCD blocks the next melee hit after confirmation, while SNAP blocks the hit that confirms its repeated evidence.
 - Aim-B analyses recent camera turns at attack time and looks for repeated, unusually even angular speed and direction while converging on a living target; it cancels the hit that confirms the required evidence.
+- Aim-C analyses short multi-packet correction sequences and requires repeated, highly monotonic convergence onto the attacked target across multiple targets; it cancels only the hit that confirms the evidence.
+- InvHit cancels melee attack packets while a server-opened GUI is active. The player's own inventory is observable after its first window-0 click until its close packet.
 
 ## Dependencies
 
@@ -107,6 +109,14 @@ Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series
 
 Aim-B checks the recent camera-rotation path only when the player attacks a living target. It compares angular speed between rotation packets, direction consistency, and whether the camera converged toward the attacked target. A single smooth turn is not enough: the default requires four suspicious attack-synchronised observations in a ten-second evidence window. This is an experimental heuristic; ordinary players can track smoothly too, so validate its thresholds on a staging server before using alerts for staff decisions or any punishment.
 
+### Aim-C
+
+Aim-C analyses PacketEvents rotation samples captured shortly before melee attacks. Unlike Aim-A SNAP, it does not depend on one large rotation packet; unlike Aim-B, it looks at a short sequence of small corrections. A candidate must show a meaningful initial aim error, repeated small steps, a highly monotonic reduction in angular error, and very small final error. The default requires three qualifying attacks across at least two distinct targets inside an eight-second window. Only the attack that confirms the repeated evidence is cancelled. This is an experimental heuristic and must be calibrated against ordinary players, different mouse sensitivities, latency, and aim-assist test clients.
+
+### InvHit
+
+InvHit cancels incoming melee attack packets while a server-opened container window is active (for example chests, crafting tables, furnaces, anvils, and other server-backed menus). It also tracks the player's own inventory after the first observed click in window id 0, ending that state when the close-window packet arrives. **Protocol limitation:** in Minecraft 1.21.4 the client does not send an open-screen packet when the player presses E to open their own inventory. Therefore a server-only check cannot know that this local screen has opened until a click in window 0 is observed. Container screens opened by the server are tracked from their open packet.
+
 ### Velocity
 
 Velocity is a conservative, alert-only AntiKnockback heuristic. It evaluates only the first two server ticks after a meaningful knockback and skips samples when the player already had significant horizontal momentum directly opposing the incoming impulse. It requires five near-zero directional responses in a 12-second window, and a block collision on the impulse path makes the sample inconclusive. The event-provided impulse already reflects relevant knockback calculations; the check does not assume that every hit produces identical displacement. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
@@ -117,7 +127,7 @@ NoSlow samples horizontal movement once per server tick while the player has an 
 
 ## Packet check architecture
 
-AirStuck and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread; check implementations must only parse packet data and enqueue immutable snapshots there. Bukkit world/player APIs are queried later on the server thread.
+AirStuck and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread. The central dispatcher forwards both incoming and outgoing packets; checks update thread-safe packet-derived state there, while Bukkit world/player APIs and alert delivery remain on the server thread. Bukkit world/player APIs are queried later on the server thread.
 
 NoWeb uses Bukkit's server-side movement events and collision context instead of PacketEvents.
 NoSlow uses a one-tick server-side movement sampler and Bukkit's active-item, attribute, block-friction, and velocity-event APIs.

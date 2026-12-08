@@ -5,6 +5,8 @@ import dev.tsfgac.checks.airstuck.AirStuckCheck;
 import dev.tsfgac.checks.fakehit.FakeHitCheck;
 import dev.tsfgac.checks.aima.AimACheck;
 import dev.tsfgac.checks.aimb.AimBCheck;
+import dev.tsfgac.checks.aimc.AimCCheck;
+import dev.tsfgac.checks.invhit.InvHitCheck;
 import dev.tsfgac.checks.nofall.NoFallCheck;
 import dev.tsfgac.checks.noweb.NoWebCheck;
 import dev.tsfgac.checks.noslow.NoSlowCheck;
@@ -44,6 +46,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private FakeHitCheck fakeHitCheck;
     private AimACheck aimACheck;
     private AimBCheck aimBCheck;
+    private AimCCheck aimCCheck;
+    private InvHitCheck invHitCheck;
     private PacketCheckManager packetCheckManager;
     private PacketEventsHook packetEventsHook;
 
@@ -481,6 +485,62 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimBCheck = new AimBCheck(this, aimBConfig, alertManager);
         }
 
+        // Aim-C: short multi-packet target-convergence analysis.
+        ConfigurationSection aimCConfig = checksConfig.getConfigurationSection("aim-c");
+        boolean aimCConfigChanged = aimCConfig == null;
+        if (aimCConfig == null) {
+            aimCConfig = checksConfig.createSection("aim-c");
+            aimCConfig.set("enabled", true);
+            aimCConfig.set("check-name", "Aim-C");
+        }
+        Object[][] aimCDefaults = {
+            {"analysis-window-ms", 280}, {"minimum-window-ms", 50},
+            {"maximum-window-ms", 260}, {"minimum-samples", 4},
+            {"minimum-total-rotation", 5.0}, {"maximum-total-rotation", 35.0},
+            {"maximum-single-step", 12.0}, {"minimum-start-error", 7.0},
+            {"maximum-final-error", 1.25}, {"minimum-improvement", 6.0},
+            {"minimum-monotonic-ratio", 0.90}, {"maximum-target-distance", 6.0},
+            {"evidence-window-ms", 8000}, {"required-events", 3},
+            {"minimum-distinct-targets", 2}, {"minimum-event-interval-ms", 300},
+            {"debug.enabled", false}
+        };
+        for (Object[] setting : aimCDefaults) {
+            String key = (String) setting[0];
+            if (!aimCConfig.contains(key)) {
+                aimCConfig.set(key, setting[1]);
+                aimCConfigChanged = true;
+            }
+        }
+        if (aimCConfigChanged) {
+            saveConfig();
+        }
+        if (aimCConfig.getBoolean("enabled", true)) {
+            aimCCheck = new AimCCheck(this, aimCConfig, alertManager);
+        }
+
+        // InvHit: server-opened GUIs and the observable window-0 inventory session.
+        ConfigurationSection invHitConfig = checksConfig.getConfigurationSection("inv-hit");
+        boolean invHitConfigChanged = invHitConfig == null;
+        if (invHitConfig == null) {
+            invHitConfig = checksConfig.createSection("inv-hit");
+            invHitConfig.set("enabled", true);
+            invHitConfig.set("check-name", "InvHit");
+        }
+        if (!invHitConfig.contains("alert-cooldown-ms")) {
+            invHitConfig.set("alert-cooldown-ms", 1500);
+            invHitConfigChanged = true;
+        }
+        if (!invHitConfig.contains("debug.enabled")) {
+            invHitConfig.set("debug.enabled", false);
+            invHitConfigChanged = true;
+        }
+        if (invHitConfigChanged) {
+            saveConfig();
+        }
+        if (invHitConfig.getBoolean("enabled", true)) {
+            invHitCheck = new InvHitCheck(this, invHitConfig, alertManager);
+        }
+
         if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
                     new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
@@ -489,7 +549,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
 
         if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null
-                || aimACheck != null || aimBCheck != null || clickPearlCheck != null) {
+                || aimACheck != null || aimBCheck != null || aimCCheck != null
+                || invHitCheck != null || clickPearlCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -512,6 +573,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (aimBCheck != null) {
                 packetCheckManager.registerCheck(aimBCheck);
                 getLogger().info("Aim-B packet check enabled.");
+            }
+            if (aimCCheck != null) {
+                packetCheckManager.registerCheck(aimCCheck);
+                getLogger().info("Aim-C packet check enabled.");
+            }
+            if (invHitCheck != null) {
+                packetCheckManager.registerCheck(invHitCheck);
+                getLogger().info("InvHit packet check enabled.");
             }
 
             if (clickPearlCheck != null) {
@@ -568,12 +637,21 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getServer().getPluginManager().registerEvents(aimBCheck, this);
             getLogger().info("Aim-B smooth-rotation check enabled.");
         }
+        if (aimCCheck != null) {
+            getServer().getPluginManager().registerEvents(aimCCheck, this);
+            getLogger().info("Aim-C short-rotation check enabled.");
+        }
+        if (invHitCheck != null) {
+            getServer().getPluginManager().registerEvents(invHitCheck, this);
+            getLogger().info("InvHit GUI attack block enabled.");
+        }
 
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
                 && wallHitCheck == null && reachCheck == null && velocityCheck == null
                 && clickPearlCheck == null && fakeHitCheck == null
-                && aimACheck == null && aimBCheck == null) {
+                && aimACheck == null && aimBCheck == null
+                && aimCCheck == null && invHitCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
 
@@ -754,6 +832,12 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (aimBCheck != null) {
             aimBCheck.clear();
         }
+        if (aimCCheck != null) {
+            aimCCheck.clear();
+        }
+        if (invHitCheck != null) {
+            invHitCheck.clear();
+        }
         if (alertManager != null) {
             alertManager.clear();
         }
@@ -771,6 +855,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         fakeHitCheck = null;
         aimACheck = null;
         aimBCheck = null;
+        aimCCheck = null;
+        invHitCheck = null;
         packetCheckManager = null;
         packetEventsHook = null;
     }

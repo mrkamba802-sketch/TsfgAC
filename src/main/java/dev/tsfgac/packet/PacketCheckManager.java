@@ -2,6 +2,7 @@ package dev.tsfgac.packet;
 
 import com.github.retrooper.packetevents.event.PacketListener;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.event.PacketSendEvent;
 import dev.tsfgac.checks.PacketCheck;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -40,6 +41,22 @@ public final class PacketCheckManager implements PacketListener {
                 plugin.getLogger().log(
                         Level.SEVERE,
                         "Packet check failed: " + check.getClass().getSimpleName(),
+                        exception
+                );
+            }
+        }
+    }
+
+    @Override
+    public void onPacketSend(PacketSendEvent event) {
+        for (PacketCheck check : checks) {
+            try {
+                check.onPacketSend(event);
+            } catch (RuntimeException exception) {
+                plugin.getLogger().log(
+                        Level.SEVERE,
+                        "Packet check failed while observing an outgoing packet: "
+                                + check.getClass().getSimpleName(),
                         exception
                 );
             }
