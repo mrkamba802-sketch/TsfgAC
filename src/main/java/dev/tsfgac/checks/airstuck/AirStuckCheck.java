@@ -382,7 +382,7 @@ public final class AirStuckCheck implements PacketCheck {
                 if (debug) {
                     plugin.getLogger().info(
                             "[CWguard debug] " + player.getName()
-                                    + " check=" + checkName
+                                    + " check=" + checkName + " (Air)"
                                     + " vl=" + state.violations
                                     + " frozenTicks=" + state.tracker.getFrozenTicks()
                                     + " fallDistance=" + player.getFallDistance()
@@ -398,6 +398,8 @@ public final class AirStuckCheck implements PacketCheck {
             state.lastZ = z;
             state.lastSampleNanos = nowNanos;
             state.lastPacketCount = 0;
+            state.pendingClientGroundPackets = 0;
+            state.pendingClientAirbornePackets = 0;
         }
     }
 
