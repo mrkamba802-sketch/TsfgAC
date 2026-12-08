@@ -214,13 +214,22 @@ public final class AimAiCheck implements PacketCheck, Listener {
     }
 
     /**
+     * A melee hit remains valid aim evidence even if absorption hearts or
+     * another damage modifier reduce the health damage to zero. Use the
+     * pre-modifier damage amount; cancelled events are already ignored above.
+     */
+    static boolean hasPositiveBaseDamage(double baseDamage) {
+        return Double.isFinite(baseDamage) && baseDamage > 0.0;
+    }
+
+    /**
      * Aim AI is trained and evaluated only on player-versus-player melee hits.
      * This keeps PvP aim samples separate from mob and utility-entity combat.
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
         if (!active || !(event.getDamager() instanceof Player attacker)
-                || event.getFinalDamage() <= 0.0
+                || !hasPositiveBaseDamage(event.getDamage())
                 || (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
                 && event.getCause() != EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK)) {
             return;

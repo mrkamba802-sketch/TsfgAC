@@ -140,6 +140,18 @@ class AimAiMathTest {
         assertEquals(stationaryScore, model.scoreCheat(movingTarget));
     }
 
+
+    @Test
+    void keepsMeleeAimEvidenceWhenAbsorptionConsumesAllHealthDamage() {
+        // The base melee damage is positive even when absorption hearts
+        // consume the entire hit and the target's health damage is zero.
+        assertTrue(AimAiCheck.hasPositiveBaseDamage(3.0));
+        assertTrue(AimAiCheck.hasPositiveBaseDamage(0.5));
+        assertTrue(!AimAiCheck.hasPositiveBaseDamage(0.0));
+        assertTrue(!AimAiCheck.hasPositiveBaseDamage(-1.0));
+        assertTrue(!AimAiCheck.hasPositiveBaseDamage(Double.NaN));
+    }
+
     @Test
     void modelIsUnavailableWithoutBothLabels() {
         List<double[]> cheat = List.of(sample(1, 0, 1, 2, 0, 2, 4,
