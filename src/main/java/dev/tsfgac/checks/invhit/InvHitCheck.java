@@ -2,7 +2,7 @@ package dev.tsfgac.checks.invhit;
 
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
-import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClickWindow;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientCloseWindow;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
@@ -49,7 +49,7 @@ public final class InvHitCheck implements PacketCheck, Listener {
         if (playerId == null) {
             return;
         }
-        PacketType type = event.getPacketType();
+        PacketTypeCommon type = event.getPacketType();
         if (type == PacketType.Play.Server.OPEN_WINDOW) {
             WrapperPlayServerOpenWindow packet = new WrapperPlayServerOpenWindow(event);
             session(playerId).windows.onServerOpen(packet.getContainerId());
