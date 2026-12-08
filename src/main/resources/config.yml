@@ -450,5 +450,9 @@ aim-ai:
     cooldown-ms: 5000
     # Available placeholders: {check}, {player}, {percent}
     # {percent} is the Aim AI suspicion score from 0 to 100.
-    format: "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%"
+    # Percent color is selected automatically using detection.high-score.
+    format: "&c[AIM-AI] &8—> &f{player} &8| {percent} %"
+    colors:
+      medium: "&e"
+      high: "&c"
   data-file: "aim-ai/training-data.yml"

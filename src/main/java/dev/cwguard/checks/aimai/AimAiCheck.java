@@ -42,7 +42,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AimAiCheck implements PacketCheck, Listener {
     private static final String AI_ALERT_PERMISSION = "cwguard.alerts.ai";
-    private static final String DEFAULT_ALERT_FORMAT = "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%";
+    private static final String DEFAULT_ALERT_FORMAT = "&c[AIM-AI] &8—> &f{player} &8| {percent} %";
+    private static final String DEFAULT_MEDIUM_ALERT_COLOR = "&e";
+    private static final String DEFAULT_HIGH_ALERT_COLOR = "&c";
     private static final int MAX_ROTATION_SAMPLES = 48;
     private static final int K_NEAREST_NEIGHBORS = 7;
     private static final long ROTATION_WINDOW_NANOS = 500_000_000L;
@@ -59,6 +61,8 @@ public final class AimAiCheck implements PacketCheck, Listener {
     private final long alertCooldownNanos;
     private final boolean alertsEnabled;
     private final String alertFormat;
+    private final String mediumAlertColor;
+    private final String highAlertColor;
 
     private final File trainingFile;
     private final File alertPreferencesFile;
@@ -95,6 +99,12 @@ public final class AimAiCheck implements PacketCheck, Listener {
         String configuredAlertFormat = config.getString("alerts.format", DEFAULT_ALERT_FORMAT);
         this.alertFormat = configuredAlertFormat == null || configuredAlertFormat.isBlank()
                 ? DEFAULT_ALERT_FORMAT : configuredAlertFormat;
+        this.mediumAlertColor = normalizeColor(
+                config.getString("alerts.colors.medium", DEFAULT_MEDIUM_ALERT_COLOR),
+                DEFAULT_MEDIUM_ALERT_COLOR);
+        this.highAlertColor = normalizeColor(
+                config.getString("alerts.colors.high", DEFAULT_HIGH_ALERT_COLOR),
+                DEFAULT_HIGH_ALERT_COLOR);
 
         String configuredDataFile = config.getString("data-file",
                 "aim-ai/training-data.yml");
@@ -317,8 +327,10 @@ public final class AimAiCheck implements PacketCheck, Listener {
         if (!alertsEnabled) {
             return;
         }
+        String percentColor = resolveAlertPercentColor(
+                score, highScore, mediumAlertColor, highAlertColor);
         String message = formatAlertMessage(
-                alertFormat, "Aim AI", offender.getName(), score);
+                alertFormat, "AIM-AI", offender.getName(), score, percentColor);
 
         for (Player recipient : Bukkit.getOnlinePlayers()) {
             UUID recipientId = recipient.getUniqueId();
@@ -332,13 +344,28 @@ public final class AimAiCheck implements PacketCheck, Listener {
 
     static String formatAlertMessage(String format, String checkName,
                                      String playerName, int percent) {
+        return formatAlertMessage(format, checkName, playerName, percent,
+                DEFAULT_MEDIUM_ALERT_COLOR);
+    }
+
+    static String formatAlertMessage(String format, String checkName,
+                                     String playerName, int percent,
+                                     String percentColor) {
         String template = format == null || format.isBlank()
                 ? DEFAULT_ALERT_FORMAT : format;
+        String resolvedColor = normalizeColor(percentColor, DEFAULT_MEDIUM_ALERT_COLOR);
         String expanded = template
                 .replace("{check}", checkName)
                 .replace("{player}", playerName)
-                .replace("{percent}", Integer.toString(clamp(percent, 0, 100)));
+                .replace("{percent}", resolvedColor + Integer.toString(clamp(percent, 0, 100)));
         return ChatColor.translateAlternateColorCodes('&', expanded);
+    }
+
+    static String resolveAlertPercentColor(int percent, int highThreshold,
+                                           String mediumColor, String highColor) {
+        return clamp(percent, 0, 100) >= clamp(highThreshold, 0, 100)
+                ? normalizeColor(highColor, DEFAULT_HIGH_ALERT_COLOR)
+                : normalizeColor(mediumColor, DEFAULT_MEDIUM_ALERT_COLOR);
     }
 
     public boolean startTraining(Player target, TrainingLabel label,
@@ -604,6 +631,10 @@ public final class AimAiCheck implements PacketCheck, Listener {
         lastAlertNanos.clear();
         disabledAlertRecipients.clear();
         model = null;
+    }
+
+    private static String normalizeColor(String color, String fallback) {
+        return color == null || color.isBlank() ? fallback : color;
     }
 
     private static int clamp(int value, int minimum, int maximum) {

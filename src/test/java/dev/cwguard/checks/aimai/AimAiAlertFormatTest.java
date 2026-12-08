@@ -5,39 +5,40 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AimAiAlertFormatTest {
-    @Test
-    void formatsCompactAlertAndTranslatesColors() {
-        String actual = AimAiCheck.formatAlertMessage(
-                "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%",
-                "Aim AI",
-                "Steve",
-                87
-        );
+    private static final String FORMAT =
+            "&c[AIM-AI] &8—> &f{player} &8| {percent} %";
 
-        assertEquals("§c[AI] §fAim AI §8| §fSteve §8| §c87%", actual);
+    @Test
+    void formatsCompactAlertWithMediumColor() {
+        String actual = AimAiCheck.formatAlertMessage(
+                FORMAT, "AIM-AI", "Steve", 76, "&e");
+        assertEquals("§c[AIM-AI] §8—> §fSteve §8| §e76 %", actual);
+    }
+
+    @Test
+    void formatsCompactAlertWithHighColor() {
+        String actual = AimAiCheck.formatAlertMessage(
+                FORMAT, "AIM-AI", "Alex", 94, "&c");
+        assertEquals("§c[AIM-AI] §8—> §fAlex §8| §c94 %", actual);
+    }
+
+    @Test
+    void switchesPercentColorAtConfiguredHighThreshold() {
+        assertEquals("&e", AimAiCheck.resolveAlertPercentColor(84, 85, "&e", "&c"));
+        assertEquals("&c", AimAiCheck.resolveAlertPercentColor(85, 85, "&e", "&c"));
     }
 
     @Test
     void clampsSuspicionScoreToPercentageRange() {
         String actual = AimAiCheck.formatAlertMessage(
-                "[AI] {check} | {player} | {percent}%",
-                "Aim AI",
-                "Alex",
-                145
-        );
-
-        assertEquals("[AI] Aim AI | Alex | 100%", actual);
+                FORMAT, "AIM-AI", "Alex", 145, "&c");
+        assertEquals("§c[AIM-AI] §8—> §fAlex §8| §c100 %", actual);
     }
 
     @Test
     void usesDefaultFormatForBlankTemplate() {
         String actual = AimAiCheck.formatAlertMessage(
-                " ",
-                "Aim AI",
-                "Steve",
-                74
-        );
-
-        assertEquals("§c[AI] §fAim AI §8| §fSteve §8| §c74%", actual);
+                " ", "AIM-AI", "Steve", 74, "&e");
+        assertEquals("§c[AIM-AI] §8—> §fSteve §8| §e74 %", actual);
     }
 }
