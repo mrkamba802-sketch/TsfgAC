@@ -39,9 +39,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Enforces that an ender pearl is actually held before it is thrown.
  *
- * The packet layer cancels suspicious use packets before the Minecraft server
- * processes them. Bukkit interaction and projectile events are additional
- * safeguards. Packet callbacks never access Bukkit player/world state.
+ * PacketEvents tracks fast pearl hotbar selections, while Bukkit interaction
+ * events validate inventory swaps against the authoritative held item.
+ * Packet callbacks never access Bukkit player/world state.
  */
 public final class ClickPearlCheck implements Listener, PacketCheck {
 
@@ -211,30 +211,30 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             return;
         }
 
-        boolean recentPearlInventoryAction = ClickPearlMath.isRecent(
-                now,
-                activity.lastPearlInventoryActionNanos(),
-                inventoryClickWindowNanos
-        );
+        // HELD_ITEM_CHANGE followed almost immediately by a use packet is the
+        // signature of a client that briefly selects a pearl hotbar slot.
+        // Keep this window short so ordinary players are not punished for
+        // selecting a pearl and then using it normally.
         boolean recentPearlSlotSelection = ClickPearlMath.isRecent(
                 now,
                 activity.lastPearlSlotSelectionNanos(),
                 minimumHeldTimeNanos
         );
-        boolean rapidSwapWithPearlSelected = activity.rapidSwapUntilNanos() >= now
-                && recentPearlSlotSelection;
-
-        if (!recentPearlInventoryAction
-                && !recentPearlSlotSelection
-                && !rapidSwapWithPearlSelected) {
+        if (!recentPearlSlotSelection) {
             return;
         }
 
-        // Do not cancel the generic use packet: it contains no item type and
-        // can also represent a completely legitimate pearl use. The Bukkit
-        // interaction below validates the authoritative server-side hand,
-        // and ProjectileLaunchEvent is the final enforcement point.
-        return;
+        event.setCancelled(true);
+        long ageMillis = Math.max(
+                0L,
+                (now - activity.lastPearlSlotSelectionNanos()) / 1_000_000L
+        );
+        String reason = "instant-pearl-hotbar-selection";
+        String details = "&7hand=&e" + hand.name()
+                + " &7reason=&c" + reason
+                + " &7slotAgeMs=&e" + ageMillis
+                + " &7slot=&f" + activity.lastRequestedSlot();
+        queueViolation(playerId, details, "packet-cancelled", reason);
     }
 
     private boolean clickTouchesPearl(WrapperPlayClientClickWindow click) {
@@ -393,21 +393,39 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
             heldSlots.put(playerId, slotState);
         }
 
+        PacketActivity activity = packetActivity.get(playerId);
+        boolean recentInventoryPearlSwap = hand == EquipmentSlot.HAND
+                && activity != null
+                && ClickPearlMath.isRecent(
+                        now,
+                        activity.lastPearlInventoryActionNanos(),
+                        inventoryClickWindowNanos
+                );
+        boolean recentQuickPearlSelect = hand == EquipmentSlot.HAND
+                && activity != null
+                && ClickPearlMath.isRecent(
+                        now,
+                        activity.lastPearlSlotSelectionNanos(),
+                        minimumHeldTimeNanos
+                );
+        boolean suspiciousMainHandSwap = recentInventoryPearlSwap || recentQuickPearlSelect;
+
         boolean allowed = ClickPearlMath.isAllowedHandUse(
                 eventHandHasPearl,
                 serverHandHasPearl,
                 hand == EquipmentSlot.OFF_HAND,
                 allowOffhand
-        );
+        ) && !suspiciousMainHandSwap;
 
         if (!allowed) {
             event.setUseInteractedBlock(Event.Result.DENY);
             event.setUseItemInHand(Event.Result.DENY);
+            event.setCancelled(true);
 
-            String reason = !serverHandHasPearl
-                    ? "pearl-not-in-server-hand"
-                    : !eventHandHasPearl
-                    ? "event-hand-item-mismatch"
+            String reason = !serverHandHasPearl ? "pearl-not-in-server-hand"
+                    : !eventHandHasPearl ? "event-hand-item-mismatch"
+                    : recentInventoryPearlSwap ? "recent-inventory-pearl-swap"
+                    : recentQuickPearlSelect ? "instant-pearl-hotbar-selection"
                     : "offhand-use-disabled";
             String details = "&7hand=&e" + hand.name()
                     + " &7serverHandPearl=&c" + serverHandHasPearl
@@ -423,7 +441,9 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
                         + " hand=" + hand
                         + " serverHandPearl=" + serverHandHasPearl
                         + " eventHandPearl=" + eventHandHasPearl
-                        + " slot=" + selectedSlot);
+                        + " slot=" + selectedSlot
+                        + " recentInventoryPearlSwap=" + recentInventoryPearlSwap
+                        + " recentQuickPearlSelect=" + recentQuickPearlSelect);
             }
             return;
         }

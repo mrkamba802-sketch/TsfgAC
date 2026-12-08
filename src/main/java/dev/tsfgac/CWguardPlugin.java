@@ -362,26 +362,28 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             clickPearlConfig = checksConfig.createSection("click-pearl");
             clickPearlConfig.set("enabled", true);
             clickPearlConfig.set("check-name", "ClickPearl");
-            clickPearlConfig.set("minimum-held-time-ms", 100);
-            clickPearlConfig.set("inventory-click-window-ms", 500);
+            clickPearlConfig.set("minimum-held-time-ms", 50);
+            clickPearlConfig.set("inventory-click-window-ms", 150);
             clickPearlConfig.set("rapid-slot-swap-window-ms", 300);
             clickPearlConfig.set("allow-offhand", true);
             clickPearlConfig.set("debug.enabled", false);
         }
         if (!clickPearlConfig.contains("minimum-held-time-ms")) {
-            clickPearlConfig.set("minimum-held-time-ms", 100);
+            clickPearlConfig.set("minimum-held-time-ms", 50);
             clickPearlConfigChanged = true;
         }
-        if (clickPearlConfig.getLong("minimum-held-time-ms", 100L) == 75L) {
-            clickPearlConfig.set("minimum-held-time-ms", 100);
+        if (clickPearlConfig.getLong("minimum-held-time-ms", 50L) == 100L
+                || clickPearlConfig.getLong("minimum-held-time-ms", 50L) == 75L) {
+            clickPearlConfig.set("minimum-held-time-ms", 50);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("inventory-click-window-ms")) {
-            clickPearlConfig.set("inventory-click-window-ms", 500);
+            clickPearlConfig.set("inventory-click-window-ms", 150);
             clickPearlConfigChanged = true;
         }
-        if (clickPearlConfig.getLong("inventory-click-window-ms", 500L) == 350L) {
-            clickPearlConfig.set("inventory-click-window-ms", 500);
+        if (clickPearlConfig.getLong("inventory-click-window-ms", 150L) == 500L
+                || clickPearlConfig.getLong("inventory-click-window-ms", 150L) == 350L) {
+            clickPearlConfig.set("inventory-click-window-ms", 150);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("rapid-slot-swap-window-ms")) {

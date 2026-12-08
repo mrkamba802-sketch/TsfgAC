@@ -61,6 +61,30 @@ class ClickPearlMathTest {
 
 
     @Test
+    void shortHotbarSelectionWindowCatchesInstantSelection() {
+        assertTrue(ClickPearlMath.isRecent(
+                1_000_000_000L, 960_000_000L, 50_000_000L
+        ));
+    }
+
+    @Test
+    void hotbarSelectionOutsideShortWindowDoesNotBlockNormalThrow() {
+        assertFalse(ClickPearlMath.isRecent(
+                1_000_000_000L, 949_000_000L, 50_000_000L
+        ));
+    }
+
+    @Test
+    void inventoryPearlSwapIsCaughtOnlyInsideConfiguredGraceWindow() {
+        assertTrue(ClickPearlMath.isRecent(
+                1_000_000_000L, 880_000_000L, 150_000_000L
+        ));
+        assertFalse(ClickPearlMath.isRecent(
+                1_000_000_000L, 849_000_000L, 150_000_000L
+        ));
+    }
+
+    @Test
     void useIsDeniedWhenPearlOnlyExistsInInventoryAndNotInActualHand() {
         assertFalse(ClickPearlMath.isAllowedHandUse(
                 true, false, false, true

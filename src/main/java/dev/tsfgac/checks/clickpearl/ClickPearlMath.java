@@ -1,7 +1,7 @@
 package dev.tsfgac.checks.clickpearl;
 
 /**
- * Time-window policy used by ClickPearl to identify transient hand selection.
+ * Time-window policy used by ClickPearl to identify transient pearl selection.
  */
 public final class ClickPearlMath {
 

@@ -334,8 +334,12 @@ checks:
   click-pearl:
     enabled: true
     check-name: "ClickPearl"
-    # A pearl is accepted whenever the server confirms it is in the hand being used.
-    # No artificial delay is applied after a legitimate hotbar selection.
+    # Only reject an almost-instant use after selecting a pearl hotbar slot.
+    minimum-held-time-ms: 50
+    # Reject main-hand throws immediately after a pearl-related inventory swap.
+    inventory-click-window-ms: 150
+    # Track rapid slot-change sequences around pearl selection.
+    rapid-slot-swap-window-ms: 300
     allow-offhand: true
     debug:
       enabled: false

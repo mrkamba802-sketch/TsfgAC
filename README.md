@@ -97,7 +97,7 @@ NoWeb measures the swept player bounding box between server movement events, so 
 
 ### ClickPearl
 
-ClickPearl validates the stack in the actual server-side hand: the `PlayerInteractEvent` item must agree with the live main/offhand inventory stack, and that stack must be an ender pearl. Legitimate main-hand throws are not delayed after hotbar changes, and offhand throws are allowed when configured. Generic `USE_ITEM` / `PLAYER_BLOCK_PLACEMENT` packets are not cancelled because they do not identify the item and can represent normal use; instead, the validated interaction issues a short-lived launch authorization, and `ProjectileLaunchEvent` rejects player-fired pearls without one. A pearl that exists only in a regular inventory slot cannot obtain authorization because the authoritative hand check fails.
+ClickPearl checks for quick pearl swapping. A main-hand use is cancelled when a pearl-related inventory click happened in the previous 150 ms, and PacketEvents cancels a main-hand use packet when a pearl hotbar slot was selected less than 50 ms earlier. Outside those short windows, a legitimate throw is allowed immediately when both `PlayerInteractEvent` and the live server inventory confirm a pearl in the actual hand. Offhand use remains allowed when configured. A player-fired `EnderPearl` still needs a short-lived authorization from that validated interaction; otherwise `ProjectileLaunchEvent` cancels it. These packet-sequence checks are best-effort and should be tested against the specific client/mod.
 
 ## Aim-A
 
