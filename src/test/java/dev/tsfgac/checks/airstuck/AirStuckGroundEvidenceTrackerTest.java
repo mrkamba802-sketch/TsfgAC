@@ -91,6 +91,65 @@ class AirStuckGroundEvidenceTrackerTest {
     }
 
     @Test
+    void missingPositionHeartbeatFlagsWhileClientTickStreamRemainsActive() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 1));
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 2));
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 3));
+        assertTrue(tracker.observeMissingPositionHeartbeat(true, true, true, 4));
+    }
+
+    @Test
+    void normalPositionHeartbeatResetsMissingHeartbeatEvidence() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        tracker.observeMissingPositionHeartbeat(true, true, true, 1);
+        tracker.observeMissingPositionHeartbeat(true, true, true, 2);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, false, true, 3));
+        assertEquals(0, tracker.getHeartbeatSuspiciousTicks());
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 4));
+    }
+
+    @Test
+    void unstableOrUnsupportedPositionDoesNotAccumulateHeartbeatEvidence() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        tracker.observeMissingPositionHeartbeat(true, true, true, 1);
+        tracker.observeMissingPositionHeartbeat(true, true, true, 2);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, false, 3));
+        assertEquals(0, tracker.getHeartbeatSuspiciousTicks());
+        assertFalse(tracker.observeMissingPositionHeartbeat(false, true, true, 4));
+        assertEquals(0, tracker.getHeartbeatSuspiciousTicks());
+    }
+
+    @Test
+    void duplicateHeartbeatSamplesInOneServerTickCountOnlyOnce() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 2);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 1));
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 1));
+        assertEquals(1, tracker.getHeartbeatSuspiciousTicks());
+    }
+
+    @Test
+    void repeatedHeartbeatAlertsAreRateLimited() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 3, 40, 2);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 1));
+        assertTrue(tracker.observeMissingPositionHeartbeat(true, true, true, 2));
+        assertFalse(tracker.observeMissingPositionHeartbeat(true, true, true, 3));
+        assertTrue(tracker.observeMissingPositionHeartbeat(true, true, true, 5));
+    }
+
+    @Test
     void repeatedAlertsAreRateLimited() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 

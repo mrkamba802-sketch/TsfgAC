@@ -14,9 +14,12 @@ public final class AirStuckGroundEvidenceTracker {
     private final int requiredSuspiciousTicks;
     private final int repeatFlagIntervalTicks;
     private final int maximumEvidenceGapTicks;
+    private final int requiredHeartbeatTicks;
 
     private int suspiciousTicks;
+    private int heartbeatSuspiciousTicks;
     private long lastEvidenceTick = Long.MIN_VALUE;
+    private long lastHeartbeatEvidenceTick = Long.MIN_VALUE;
     private long lastFlagTick = Long.MIN_VALUE;
 
     public AirStuckGroundEvidenceTracker(
@@ -30,6 +33,15 @@ public final class AirStuckGroundEvidenceTracker {
             int requiredSuspiciousTicks,
             int repeatFlagIntervalTicks,
             int maximumEvidenceGapTicks
+    ) {
+        this(requiredSuspiciousTicks, repeatFlagIntervalTicks, maximumEvidenceGapTicks, 4);
+    }
+
+    public AirStuckGroundEvidenceTracker(
+            int requiredSuspiciousTicks,
+            int repeatFlagIntervalTicks,
+            int maximumEvidenceGapTicks,
+            int requiredHeartbeatTicks
     ) {
         if (requiredSuspiciousTicks < 3) {
             throw new IllegalArgumentException(
@@ -46,10 +58,16 @@ public final class AirStuckGroundEvidenceTracker {
                     "maximumEvidenceGapTicks must be positive"
             );
         }
+        if (requiredHeartbeatTicks < 2) {
+            throw new IllegalArgumentException(
+                    "requiredHeartbeatTicks must be at least 2"
+            );
+        }
 
         this.requiredSuspiciousTicks = requiredSuspiciousTicks;
         this.repeatFlagIntervalTicks = repeatFlagIntervalTicks;
         this.maximumEvidenceGapTicks = maximumEvidenceGapTicks;
+        this.requiredHeartbeatTicks = requiredHeartbeatTicks;
     }
 
     /**
@@ -102,8 +120,44 @@ public final class AirStuckGroundEvidenceTracker {
         return false;
     }
 
+    /**
+     * Tracks a missing vanilla position heartbeat while CLIENT_TICK_END packets
+     * continue to prove that the client itself is actively ticking.
+     */
+    public boolean observeMissingPositionHeartbeat(
+            boolean serverSupported,
+            boolean heartbeatMissing,
+            boolean verticallyStable,
+            long serverTick
+    ) {
+        if (!serverSupported || !verticallyStable || !heartbeatMissing) {
+            heartbeatSuspiciousTicks = 0;
+            lastHeartbeatEvidenceTick = Long.MIN_VALUE;
+            return false;
+        }
+
+        if (lastHeartbeatEvidenceTick == serverTick) {
+            return false;
+        }
+
+        heartbeatSuspiciousTicks++;
+        lastHeartbeatEvidenceTick = serverTick;
+        if (heartbeatSuspiciousTicks < requiredHeartbeatTicks) {
+            return false;
+        }
+
+        if (lastFlagTick == Long.MIN_VALUE
+                || serverTick - lastFlagTick >= repeatFlagIntervalTicks) {
+            lastFlagTick = serverTick;
+            return true;
+        }
+        return false;
+    }
+
     public void reset() {
         clearEvidence();
+        heartbeatSuspiciousTicks = 0;
+        lastHeartbeatEvidenceTick = Long.MIN_VALUE;
         lastFlagTick = Long.MIN_VALUE;
     }
 
@@ -121,5 +175,9 @@ public final class AirStuckGroundEvidenceTracker {
 
     public int getSuspiciousTicks() {
         return suspiciousTicks;
+    }
+
+    public int getHeartbeatSuspiciousTicks() {
+        return heartbeatSuspiciousTicks;
     }
 }
