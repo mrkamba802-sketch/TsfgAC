@@ -1,6 +1,6 @@
 name: CWguard
 version: ${project.version}
-main: dev.tsfgac.CWguardPlugin
+main: dev.cwguard.CWguardPlugin
 api-version: '1.21'
 author: ClacyWorld
 description: CWguard anti-cheat for Paper and compatible servers

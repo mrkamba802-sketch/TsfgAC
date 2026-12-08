@@ -14,7 +14,7 @@ Packet callbacks execute on PacketEvents' packet-processing thread. A check must
 
 Default format:
 
-`&bCWAC &8» &f{player} &7—> &c{check} &8(x{violations})`
+`&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}`
 
 Alert output, permission, console forwarding, formatting, and the per-player/per-check interval are configured in `config.yml`. The default interval is 3 seconds. Every violation count is queued independently and delivered in order; an alert stream does not collapse x2/x3/x4 into a single later count.
 

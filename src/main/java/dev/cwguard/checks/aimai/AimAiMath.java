@@ -1,0 +1,218 @@
+package dev.cwguard.checks.aimai;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/** Small supervised k-nearest-neighbours model for attack-synchronised aim features. */
+final class AimAiMath {
+    static final int FEATURE_COUNT = 7;
+
+    private AimAiMath() {
+    }
+
+    static double[] extractFeatures(List<RotationSample> samples,
+                                    double targetYaw, double targetPitch) {
+        if (samples == null || samples.isEmpty()
+                || !Double.isFinite(targetYaw) || !Double.isFinite(targetPitch)) {
+            return new double[FEATURE_COUNT];
+        }
+
+        RotationSample first = samples.get(0);
+        RotationSample last = samples.get(samples.size() - 1);
+        double startError = angularError(first.yaw(), first.pitch(), targetYaw, targetPitch);
+        double previousError = startError;
+        double totalRotation = 0.0;
+        double stepSum = 0.0;
+        double stepSquaredSum = 0.0;
+        int improvingSteps = 0;
+        int stepCount = 0;
+
+        for (int i = 1; i < samples.size(); i++) {
+            RotationSample previous = samples.get(i - 1);
+            RotationSample current = samples.get(i);
+            double yawDelta = wrapDegrees(current.yaw() - previous.yaw());
+            double pitchDelta = current.pitch() - previous.pitch();
+            double step = Math.hypot(yawDelta, pitchDelta);
+            double currentError = angularError(current.yaw(), current.pitch(),
+                    targetYaw, targetPitch);
+            if (!Double.isFinite(step) || !Double.isFinite(currentError)) {
+                return new double[FEATURE_COUNT];
+            }
+            totalRotation += step;
+            stepSum += step;
+            stepSquaredSum += step * step;
+            stepCount++;
+            if (previousError - currentError > 0.02) {
+                improvingSteps++;
+            }
+            previousError = currentError;
+        }
+
+        double averageStep = stepCount == 0 ? 0.0 : stepSum / stepCount;
+        double variance = stepCount == 0 ? 0.0
+                : Math.max(0.0, stepSquaredSum / stepCount - averageStep * averageStep);
+        double coefficientOfVariation = averageStep < 0.001
+                ? 0.0 : Math.sqrt(variance) / averageStep;
+        double directionConsistency = stepCount == 0
+                ? 0.0 : (double) improvingSteps / stepCount;
+        double finalError = angularError(last.yaw(), last.pitch(), targetYaw, targetPitch);
+
+        return new double[]{
+                finiteOrZero(averageStep),
+                finiteOrZero(coefficientOfVariation),
+                finiteOrZero(directionConsistency),
+                finiteOrZero(totalRotation),
+                finiteOrZero(finalError),
+                finiteOrZero(startError - finalError),
+                Math.min(20, samples.size())
+        };
+    }
+
+    static Model train(List<double[]> cheatSamples, List<double[]> legitSamples, int neighbors) {
+        if (cheatSamples == null || legitSamples == null
+                || cheatSamples.isEmpty() || legitSamples.isEmpty()) {
+            return null;
+        }
+        List<RawSample> rawSamples = new ArrayList<>();
+        addSamples(rawSamples, cheatSamples, true);
+        addSamples(rawSamples, legitSamples, false);
+        if (rawSamples.size() < 2) {
+            return null;
+        }
+
+        double[] means = new double[FEATURE_COUNT];
+        double[] scales = new double[FEATURE_COUNT];
+        for (RawSample sample : rawSamples) {
+            for (int i = 0; i < FEATURE_COUNT; i++) {
+                means[i] += sample.features()[i];
+            }
+        }
+        for (int i = 0; i < FEATURE_COUNT; i++) {
+            means[i] /= rawSamples.size();
+        }
+        for (RawSample sample : rawSamples) {
+            for (int i = 0; i < FEATURE_COUNT; i++) {
+                double delta = sample.features()[i] - means[i];
+                scales[i] += delta * delta;
+            }
+        }
+        for (int i = 0; i < FEATURE_COUNT; i++) {
+            scales[i] = Math.sqrt(scales[i] / rawSamples.size());
+            if (!Double.isFinite(scales[i]) || scales[i] < 0.0001) {
+                scales[i] = 1.0;
+            }
+        }
+
+        List<TrainingPoint> normalized = new ArrayList<>(rawSamples.size());
+        for (RawSample sample : rawSamples) {
+            double[] values = new double[FEATURE_COUNT];
+            for (int i = 0; i < FEATURE_COUNT; i++) {
+                values[i] = (sample.features()[i] - means[i]) / scales[i];
+            }
+            normalized.add(new TrainingPoint(values, sample.cheat()));
+        }
+        return new Model(means, scales, List.copyOf(normalized),
+                Math.max(1, Math.min(neighbors, normalized.size())));
+    }
+
+    static double angularError(float yaw, float pitch, double targetYaw, double targetPitch) {
+        double yawError = wrapDegrees(yaw - targetYaw)
+                * Math.cos(Math.toRadians(targetPitch));
+        return Math.hypot(yawError, pitch - targetPitch);
+    }
+
+    static double wrapDegrees(double angle) {
+        double wrapped = angle % 360.0;
+        if (wrapped >= 180.0) {
+            wrapped -= 360.0;
+        } else if (wrapped < -180.0) {
+            wrapped += 360.0;
+        }
+        return wrapped;
+    }
+
+    private static double finiteOrZero(double value) {
+        return Double.isFinite(value) ? value : 0.0;
+    }
+
+    private static void addSamples(List<RawSample> destination,
+                                   List<double[]> samples, boolean cheat) {
+        for (double[] sample : samples) {
+            if (sample == null || sample.length != FEATURE_COUNT) {
+                continue;
+            }
+            double[] copy = sample.clone();
+            boolean valid = true;
+            for (double value : copy) {
+                if (!Double.isFinite(value)) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                destination.add(new RawSample(copy, cheat));
+            }
+        }
+    }
+
+    record RotationSample(float yaw, float pitch, long timestampNanos) {
+    }
+
+    private record RawSample(double[] features, boolean cheat) {
+    }
+
+    private record TrainingPoint(double[] normalizedFeatures, boolean cheat) {
+    }
+
+    static final class Model {
+        private final double[] means;
+        private final double[] scales;
+        private final List<TrainingPoint> samples;
+        private final int neighbors;
+
+        private Model(double[] means, double[] scales,
+                      List<TrainingPoint> samples, int neighbors) {
+            this.means = means;
+            this.scales = scales;
+            this.samples = samples;
+            this.neighbors = neighbors;
+        }
+
+        int scoreCheat(double[] features) {
+            if (features == null || features.length != FEATURE_COUNT) {
+                return 0;
+            }
+            double[] normalized = new double[FEATURE_COUNT];
+            for (int i = 0; i < FEATURE_COUNT; i++) {
+                if (!Double.isFinite(features[i])) {
+                    return 0;
+                }
+                normalized[i] = (features[i] - means[i]) / scales[i];
+            }
+
+            List<Neighbor> nearest = new ArrayList<>(samples.size());
+            for (TrainingPoint sample : samples) {
+                double distanceSquared = 0.0;
+                for (int i = 0; i < FEATURE_COUNT; i++) {
+                    double delta = normalized[i] - sample.normalizedFeatures()[i];
+                    distanceSquared += delta * delta;
+                }
+                nearest.add(new Neighbor(distanceSquared, sample.cheat()));
+            }
+            nearest.sort(Comparator.comparingDouble(Neighbor::distanceSquared));
+
+            int cheatVotes = 0;
+            int used = Math.min(neighbors, nearest.size());
+            for (int i = 0; i < used; i++) {
+                if (nearest.get(i).cheat()) {
+                    cheatVotes++;
+                }
+            }
+            return used == 0 ? 0 : (int) Math.round(100.0 * cheatVotes / used);
+        }
+    }
+
+    private record Neighbor(double distanceSquared, boolean cheat) {
+    }
+}

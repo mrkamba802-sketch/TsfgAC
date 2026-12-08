@@ -1,0 +1,601 @@
+package dev.cwguard.checks.aimai;
+
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import dev.cwguard.checks.PacketCheck;
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Location;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Independent supervised Aim AI.
+ *
+ * Rotation packets are only buffered. Feature extraction and classification run
+ * exclusively after successful direct melee damage to an entity.
+ */
+public final class AimAiCheck implements PacketCheck, Listener {
+    private static final String ALERT_PERMISSION = "cwguard.alerts";
+    private static final int MAX_ROTATION_SAMPLES = 48;
+    private static final int K_NEAREST_NEIGHBORS = 7;
+    private static final long ROTATION_WINDOW_NANOS = 500_000_000L;
+
+    private final JavaPlugin plugin;
+    private final int cheatTrainingHits;
+    private final int legitTrainingHits;
+    private final int maximumSamplesPerClass;
+    private final int mediumScore;
+    private final int highScore;
+    private final int mediumEvidence;
+    private final int highEvidence;
+    private final long evidenceWindowNanos;
+    private final long alertCooldownNanos;
+    private final boolean alertsEnabled;
+
+    private final File trainingFile;
+    private final File alertPreferencesFile;
+    private final Map<UUID, RotationState> rotationStates = new ConcurrentHashMap<>();
+    private final Map<UUID, TrainingSession> trainingSessions = new ConcurrentHashMap<>();
+    private final Map<UUID, DetectionState> detectionStates = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastAlertNanos = new ConcurrentHashMap<>();
+    private final List<double[]> cheatSamples = new ArrayList<>();
+    private final List<double[]> legitSamples = new ArrayList<>();
+    private final java.util.Set<UUID> disabledAlertRecipients =
+            ConcurrentHashMap.newKeySet();
+
+    private volatile AimAiMath.Model model;
+
+    public AimAiCheck(JavaPlugin plugin, ConfigurationSection config) {
+        this.plugin = plugin;
+        this.cheatTrainingHits = clamp(config.getInt("training.cheat-hits", 65), 65, 1000);
+        this.legitTrainingHits = clamp(config.getInt("training.legit-hits", 80), 80, 1000);
+        this.maximumSamplesPerClass = clamp(
+                config.getInt("training.maximum-samples-per-class", 2000),
+                Math.max(200, Math.max(cheatTrainingHits, legitTrainingHits)), 10_000);
+        this.mediumScore = clamp(config.getInt("detection.medium-score", 70), 50, 100);
+        this.highScore = clamp(config.getInt("detection.high-score", 85),
+                mediumScore, 100);
+        this.mediumEvidence = clamp(config.getInt("detection.medium-evidence", 4), 2, 20);
+        this.highEvidence = clamp(config.getInt("detection.high-evidence", 8),
+                mediumEvidence, 40);
+        this.evidenceWindowNanos = millisToNanos(clamp(
+                config.getInt("detection.evidence-window-ms", 10_000), 2000, 60_000));
+        this.alertCooldownNanos = millisToNanos(clamp(
+                config.getInt("alerts.cooldown-ms", 5000), 1000, 60_000));
+        this.alertsEnabled = config.getBoolean("alerts.enabled", true);
+
+        String configuredDataFile = config.getString("data-file",
+                "aim-ai/training-data.yml");
+        this.trainingFile = new File(plugin.getDataFolder(), configuredDataFile);
+        this.alertPreferencesFile = new File(plugin.getDataFolder(),
+                "aim-ai/alert-preferences.yml");
+
+        loadTrainingData();
+        loadAlertPreferences();
+        rebuildModel();
+    }
+
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (!WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+            return;
+        }
+
+        WrapperPlayClientPlayerFlying packet = new WrapperPlayClientPlayerFlying(event);
+        if (!packet.hasRotationChanged()) {
+            return;
+        }
+
+        com.github.retrooper.packetevents.protocol.world.Location location =
+                packet.getLocation();
+        if (location == null || !Float.isFinite(location.getYaw())
+                || !Float.isFinite(location.getPitch())
+                || location.getPitch() < -90.0f || location.getPitch() > 90.0f) {
+            return;
+        }
+
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        RotationState state = rotationStates.computeIfAbsent(playerId,
+                ignored -> new RotationState());
+        synchronized (state) {
+            if (state.hasRotation) {
+                double yawDelta = AimAiMath.wrapDegrees(location.getYaw() - state.lastYaw);
+                double pitchDelta = location.getPitch() - state.lastPitch;
+                if (Math.hypot(yawDelta, pitchDelta) < 0.001) {
+                    state.lastYaw = location.getYaw();
+                    state.lastPitch = location.getPitch();
+                    return;
+                }
+            } else {
+                state.hasRotation = true;
+            }
+
+            state.lastYaw = location.getYaw();
+            state.lastPitch = location.getPitch();
+            state.samples.addLast(new AimAiMath.RotationSample(
+                    location.getYaw(), location.getPitch(), now));
+            pruneRotationSamples(state, now);
+        }
+    }
+
+    /**
+     * The target is intentionally not restricted to LivingEntity.
+     * Any entity with a successful Bukkit melee damage event can be a target:
+     * players, NPCs represented as entities, mobs, item frames, and others.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onSuccessfulMeleeHit(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player attacker)
+                || event.getFinalDamage() <= 0.0
+                || (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                && event.getCause() != EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK)) {
+            return;
+        }
+
+        Entity target = event.getEntity();
+        if (target.getUniqueId().equals(attacker.getUniqueId())
+                || !target.getWorld().equals(attacker.getWorld())) {
+            return;
+        }
+
+        double[] features = extractFeatures(attacker, target);
+        UUID attackerId = attacker.getUniqueId();
+        TrainingSession session = trainingSessions.get(attackerId);
+        if (session != null) {
+            recordTrainingHit(attacker, session, features, target.getType().name());
+            return;
+        }
+
+        AimAiMath.Model currentModel = model;
+        if (currentModel != null) {
+            updateDetection(attacker, currentModel.scoreCheat(features));
+        }
+    }
+
+    private double[] extractFeatures(Player attacker, Entity target) {
+        long now = System.nanoTime();
+        List<AimAiMath.RotationSample> samples = new ArrayList<>();
+        RotationState state = rotationStates.get(attacker.getUniqueId());
+        if (state != null) {
+            synchronized (state) {
+                pruneRotationSamples(state, now);
+                samples.addAll(state.samples);
+            }
+        }
+        if (samples.isEmpty()) {
+            Location location = attacker.getLocation();
+            samples.add(new AimAiMath.RotationSample(
+                    location.getYaw(), location.getPitch(), now));
+        }
+
+        Location eye = attacker.getEyeLocation();
+        var box = target.getBoundingBox();
+        double dx = box.getCenterX() - eye.getX();
+        double dy = box.getCenterY() - eye.getY();
+        double dz = box.getCenterZ() - eye.getZ();
+        double horizontalDistance = Math.hypot(dx, dz);
+        double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
+        double targetPitch = -Math.toDegrees(Math.atan2(dy, horizontalDistance));
+        return AimAiMath.extractFeatures(samples, targetYaw, targetPitch);
+    }
+
+    private void recordTrainingHit(Player attacker, TrainingSession session,
+                                   double[] features, String targetType) {
+        if (trainingSessions.get(attacker.getUniqueId()) != session) {
+            return;
+        }
+
+        session.hits++;
+        session.samples.add(features);
+        session.lastTargetType = targetType;
+
+        if (session.hits % 10 == 0 && session.hits < session.requiredHits) {
+            sendToTrainingAudience(session, "&e[Aim AI] &f" + session.playerName
+                    + " &7training: &f" + session.hits + "/" + session.requiredHits
+                    + " &7successful hits");
+        }
+
+        if (session.hits >= session.requiredHits
+                && trainingSessions.remove(attacker.getUniqueId(), session)) {
+            List<double[]> destination = session.label == TrainingLabel.CHEAT
+                    ? cheatSamples : legitSamples;
+            destination.addAll(session.samples);
+            trimSamples(destination);
+            saveTrainingData();
+            rebuildModel();
+
+            sendToTrainingAudience(session, "&a[Aim AI] &f" + session.playerName
+                    + " &7training complete: &f" + session.label.name()
+                    + " &7| Hits: &f" + session.hits
+                    + " &7| Last target type: &f" + session.lastTargetType);
+            if (model == null) {
+                sendToTrainingAudience(session,
+                        "&e[Aim AI] &7Waiting for both datasets: CHEAT "
+                                + cheatSamples.size() + "/" + cheatTrainingHits
+                                + ", LEGIT " + legitSamples.size() + "/" + legitTrainingHits);
+            } else {
+                sendToTrainingAudience(session,
+                        "&a[Aim AI] &7Training data is ready; attack-only detection is active.");
+            }
+        }
+    }
+
+    private void updateDetection(Player attacker, int score) {
+        long now = System.nanoTime();
+        UUID playerId = attacker.getUniqueId();
+        DetectionState state = detectionStates.computeIfAbsent(playerId,
+                ignored -> new DetectionState());
+
+        int level;
+        int averageScore;
+        int evidenceCount;
+        synchronized (state) {
+            while (!state.scores.isEmpty()
+                    && now - state.scores.peekFirst().timestampNanos() > evidenceWindowNanos) {
+                state.scores.removeFirst();
+            }
+            if (state.scores.isEmpty()) {
+                state.lastLevel = 0;
+            }
+            if (score >= mediumScore) {
+                state.scores.addLast(new ScoredHit(now, score));
+            }
+            while (state.scores.size() > 40) {
+                state.scores.removeFirst();
+            }
+
+            evidenceCount = state.scores.size();
+            int scoreSum = 0;
+            for (ScoredHit hit : state.scores) {
+                scoreSum += hit.score();
+            }
+            averageScore = evidenceCount == 0 ? 0 : scoreSum / evidenceCount;
+
+            level = 0;
+            if (evidenceCount >= mediumEvidence && averageScore >= mediumScore) {
+                level = 1;
+            }
+            if (evidenceCount >= highEvidence && averageScore >= highScore) {
+                level = 2;
+            }
+            if (level == 0) {
+                return;
+            }
+
+            boolean escalated = level > state.lastLevel;
+            Long lastAlert = lastAlertNanos.get(playerId);
+            boolean cooldownElapsed = lastAlert == null
+                    || now - lastAlert >= alertCooldownNanos;
+            if (!escalated && !cooldownElapsed) {
+                return;
+            }
+            state.lastLevel = level;
+            lastAlertNanos.put(playerId, now);
+        }
+
+        sendAiAlert(attacker, level, averageScore, evidenceCount);
+    }
+
+    private void sendAiAlert(Player offender, int level, int score, int evidence) {
+        if (!alertsEnabled) {
+            return;
+        }
+        String severity = level >= 2 ? "&cHIGH" : "&eMEDIUM";
+        String message = ChatColor.translateAlternateColorCodes('&',
+                "&a[CWguard] &c[Aim AI] &f" + offender.getName()
+                        + " " + severity + " &7| Score: " + score
+                        + "/100 | Evidence: " + evidence);
+
+        for (Player recipient : Bukkit.getOnlinePlayers()) {
+            UUID recipientId = recipient.getUniqueId();
+            if (!(recipient.isOp() || recipient.hasPermission(ALERT_PERMISSION))
+                    || disabledAlertRecipients.contains(recipientId)) {
+                continue;
+            }
+            recipient.sendMessage(message);
+        }
+    }
+
+    public boolean startTraining(Player target, TrainingLabel label,
+                                 CommandSender requester) {
+        if (trainingSessions.containsKey(target.getUniqueId())) {
+            return false;
+        }
+        int requiredHits = label == TrainingLabel.CHEAT
+                ? cheatTrainingHits : legitTrainingHits;
+        TrainingSession session = new TrainingSession(
+                target.getUniqueId(), target.getName(), label, requiredHits, requester);
+        if (trainingSessions.putIfAbsent(target.getUniqueId(), session) != null) {
+            return false;
+        }
+
+        sendToTrainingAudience(session, "&a[Aim AI] &7Training started for &f"
+                + target.getName() + " &7| Label: &f" + label.name()
+                + " &7| Required successful melee hits: &f" + requiredHits);
+        target.sendMessage(ChatColor.translateAlternateColorCodes('&',
+                "&e[CWguard] &7Your successful melee hits are being sampled for Aim AI training."));
+        return true;
+    }
+
+    public boolean stopTraining(Player target, CommandSender requester) {
+        TrainingSession session = trainingSessions.remove(target.getUniqueId());
+        if (session == null) {
+            return false;
+        }
+        sendToTrainingAudience(session, "&c[Aim AI] &7Training cancelled for &f"
+                + session.playerName + " &7| Partial samples discarded: &f"
+                + session.hits + "/" + session.requiredHits);
+        return true;
+    }
+
+    public boolean toggleAlerts(Player player) {
+        UUID playerId = player.getUniqueId();
+        boolean enabled;
+        if (disabledAlertRecipients.remove(playerId)) {
+            enabled = true;
+        } else {
+            disabledAlertRecipients.add(playerId);
+            enabled = false;
+        }
+        saveAlertPreferences();
+        return enabled;
+    }
+
+    private void sendToTrainingAudience(TrainingSession session, String message) {
+        String formatted = ChatColor.translateAlternateColorCodes('&',
+                "&a[CWguard] " + message);
+        session.requester.sendMessage(formatted);
+        Player trainee = Bukkit.getPlayer(session.playerId);
+        if (trainee != null && !sameSender(session.requester, trainee)) {
+            trainee.sendMessage(formatted);
+        }
+    }
+
+    private boolean sameSender(CommandSender sender, Player player) {
+        return sender instanceof Player senderPlayer
+                && senderPlayer.getUniqueId().equals(player.getUniqueId());
+    }
+
+    private void trimSamples(List<double[]> samples) {
+        if (samples.size() > maximumSamplesPerClass) {
+            samples.subList(0, samples.size() - maximumSamplesPerClass).clear();
+        }
+    }
+
+    private void rebuildModel() {
+        if (cheatSamples.size() < cheatTrainingHits
+                || legitSamples.size() < legitTrainingHits) {
+            model = null;
+            return;
+        }
+        model = AimAiMath.train(cheatSamples, legitSamples, K_NEAREST_NEIGHBORS);
+    }
+
+    private void loadTrainingData() {
+        File parent = trainingFile.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            plugin.getLogger().warning("Could not create Aim AI data folder: " + parent);
+            return;
+        }
+        FileConfiguration data = YamlConfiguration.loadConfiguration(trainingFile);
+        readSamples(data.getStringList("data.cheat"), cheatSamples);
+        readSamples(data.getStringList("data.legit"), legitSamples);
+        trimSamples(cheatSamples);
+        trimSamples(legitSamples);
+    }
+
+    private void readSamples(List<String> encoded, List<double[]> destination) {
+        for (String line : encoded) {
+            String[] parts = line.split(",");
+            if (parts.length != AimAiMath.FEATURE_COUNT) {
+                continue;
+            }
+            double[] features = new double[parts.length];
+            boolean valid = true;
+            try {
+                for (int i = 0; i < parts.length; i++) {
+                    features[i] = Double.parseDouble(parts[i]);
+                    if (!Double.isFinite(features[i])) {
+                        valid = false;
+                        break;
+                    }
+                }
+            } catch (NumberFormatException exception) {
+                valid = false;
+            }
+            if (valid) {
+                destination.add(features);
+            }
+        }
+    }
+
+    private void saveTrainingData() {
+        FileConfiguration data = new YamlConfiguration();
+        data.set("format-version", 1);
+        data.set("data.cheat", encodeSamples(cheatSamples));
+        data.set("data.legit", encodeSamples(legitSamples));
+        try {
+            File parent = trainingFile.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("Could not create " + parent);
+            }
+            data.save(trainingFile);
+        } catch (IOException exception) {
+            plugin.getLogger().severe("Could not save Aim AI training data: "
+                    + exception.getMessage());
+        }
+    }
+
+    private List<String> encodeSamples(List<double[]> samples) {
+        List<String> encoded = new ArrayList<>(samples.size());
+        for (double[] sample : samples) {
+            List<String> values = new ArrayList<>(sample.length);
+            for (double value : sample) {
+                values.add(String.format(Locale.ROOT, "%.6f", value));
+            }
+            encoded.add(String.join(",", values));
+        }
+        return encoded;
+    }
+
+    private void loadAlertPreferences() {
+        File parent = alertPreferencesFile.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            plugin.getLogger().warning("Could not create Aim AI preferences folder: " + parent);
+            return;
+        }
+        FileConfiguration preferences =
+                YamlConfiguration.loadConfiguration(alertPreferencesFile);
+        for (String value : preferences.getStringList("disabled")) {
+            try {
+                disabledAlertRecipients.add(UUID.fromString(value));
+            } catch (IllegalArgumentException ignored) {
+                plugin.getLogger().warning("Ignoring invalid Aim AI alert preference UUID.");
+            }
+        }
+    }
+
+    private void saveAlertPreferences() {
+        FileConfiguration preferences = new YamlConfiguration();
+        List<String> disabled = new ArrayList<>();
+        for (UUID playerId : disabledAlertRecipients) {
+            disabled.add(playerId.toString());
+        }
+        Collections.sort(disabled);
+        preferences.set("disabled", disabled);
+        try {
+            File parent = alertPreferencesFile.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("Could not create " + parent);
+            }
+            preferences.save(alertPreferencesFile);
+        } catch (IOException exception) {
+            plugin.getLogger().severe("Could not save Aim AI alert preferences: "
+                    + exception.getMessage());
+        }
+    }
+
+    private void pruneRotationSamples(RotationState state, long now) {
+        while (!state.samples.isEmpty()
+                && now >= state.samples.peekFirst().timestampNanos()
+                && now - state.samples.peekFirst().timestampNanos() > ROTATION_WINDOW_NANOS) {
+            state.samples.removeFirst();
+        }
+        while (state.samples.size() > MAX_ROTATION_SAMPLES) {
+            state.samples.removeFirst();
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent event) {
+        UUID playerId = event.getPlayer().getUniqueId();
+        rotationStates.remove(playerId);
+        detectionStates.remove(playerId);
+        lastAlertNanos.remove(playerId);
+        TrainingSession session = trainingSessions.remove(playerId);
+        if (session != null) {
+            session.requester.sendMessage(ChatColor.translateAlternateColorCodes('&',
+                    "&c[CWguard] [Aim AI] Training stopped: " + session.playerName
+                            + " disconnected; partial samples were discarded."));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        rotationStates.remove(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        rotationStates.remove(event.getPlayer().getUniqueId());
+    }
+
+    public void clear() {
+        for (TrainingSession session : trainingSessions.values()) {
+            session.requester.sendMessage(ChatColor.translateAlternateColorCodes('&',
+                    "&c[CWguard] [Aim AI] Training interrupted by plugin shutdown."));
+        }
+        trainingSessions.clear();
+        rotationStates.clear();
+        detectionStates.clear();
+        lastAlertNanos.clear();
+    }
+
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static long millisToNanos(int milliseconds) {
+        return milliseconds * 1_000_000L;
+    }
+
+    public enum TrainingLabel {
+        CHEAT,
+        LEGIT
+    }
+
+    private record ScoredHit(long timestampNanos, int score) {
+    }
+
+    private static final class RotationState {
+        private final ArrayDeque<AimAiMath.RotationSample> samples = new ArrayDeque<>();
+        private boolean hasRotation;
+        private float lastYaw;
+        private float lastPitch;
+    }
+
+    private static final class DetectionState {
+        private final ArrayDeque<ScoredHit> scores = new ArrayDeque<>();
+        private int lastLevel;
+    }
+
+    private static final class TrainingSession {
+        private final UUID playerId;
+        private final String playerName;
+        private final TrainingLabel label;
+        private final int requiredHits;
+        private final CommandSender requester;
+        private final List<double[]> samples = new ArrayList<>();
+        private int hits;
+        private String lastTargetType = "UNKNOWN";
+
+        private TrainingSession(UUID playerId, String playerName, TrainingLabel label,
+                                int requiredHits, CommandSender requester) {
+            this.playerId = playerId;
+            this.playerName = playerName;
+            this.label = label;
+            this.requiredHits = requiredHits;
+            this.requester = requester;
+        }
+    }
+}
