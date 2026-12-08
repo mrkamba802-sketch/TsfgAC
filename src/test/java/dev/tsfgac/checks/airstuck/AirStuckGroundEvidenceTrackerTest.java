@@ -9,39 +9,64 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AirStuckGroundEvidenceTrackerTest {
 
     private AirStuckGroundEvidenceTracker createTracker() {
-        return new AirStuckGroundEvidenceTracker(4, 10);
+        return new AirStuckGroundEvidenceTracker(4, 10, 4);
     }
 
     @Test
     void requiresRepeatedAirborneClaimsWhileServerConfirmsGroundSupport() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 
-        assertFalse(tracker.observe(true, true, true, 1));
-        assertFalse(tracker.observe(true, true, true, 2));
-        assertFalse(tracker.observe(true, true, true, 3));
-        assertTrue(tracker.observe(true, true, true, 4));
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        assertFalse(tracker.observe(true, true, true, true, 2));
+        assertFalse(tracker.observe(true, true, true, true, 3));
+        assertTrue(tracker.observe(true, true, true, true, 4));
+    }
+
+    @Test
+    void missingPacketTicksDoNotEraseRecentEvidence() {
+        AirStuckGroundEvidenceTracker tracker = createTracker();
+
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        assertFalse(tracker.observe(true, false, false, true, 2));
+        assertFalse(tracker.observe(true, false, false, true, 3));
+        assertFalse(tracker.observe(true, true, true, true, 4));
+        assertFalse(tracker.observe(true, true, true, true, 5));
+        assertTrue(tracker.observe(true, true, true, true, 6));
+    }
+
+    @Test
+    void evidenceExpiresAfterConfiguredGap() {
+        AirStuckGroundEvidenceTracker tracker = createTracker();
+
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        // More than four ticks without a packet clears old evidence.
+        assertFalse(tracker.observe(true, false, false, true, 6));
+        assertEquals(0, tracker.getSuspiciousTicks());
+
+        assertFalse(tracker.observe(true, true, true, true, 7));
+        assertEquals(1, tracker.getSuspiciousTicks());
     }
 
     @Test
     void normalGroundClaimsResetTheEvidence() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 
-        tracker.observe(true, true, true, 1);
-        tracker.observe(true, true, true, 2);
+        tracker.observe(true, true, true, true, 1);
+        tracker.observe(true, true, true, true, 2);
 
-        assertFalse(tracker.observe(true, false, true, 3));
+        assertFalse(tracker.observe(true, true, false, true, 3));
         assertEquals(0, tracker.getSuspiciousTicks());
-        assertFalse(tracker.observe(true, true, true, 4));
+        assertFalse(tracker.observe(true, true, true, true, 4));
     }
 
     @Test
     void verticalMovementResetsTheEvidence() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 
-        tracker.observe(true, true, true, 1);
-        tracker.observe(true, true, true, 2);
+        tracker.observe(true, true, true, true, 1);
+        tracker.observe(true, true, true, true, 2);
 
-        assertFalse(tracker.observe(true, true, false, 3));
+        assertFalse(tracker.observe(true, true, true, false, 3));
         assertEquals(0, tracker.getSuspiciousTicks());
     }
 
@@ -49,24 +74,34 @@ class AirStuckGroundEvidenceTrackerTest {
     void unsupportedServerPositionIsNotGroundEvidence() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 
-        tracker.observe(true, true, true, 1);
-        tracker.observe(true, true, true, 2);
+        tracker.observe(true, true, true, true, 1);
+        tracker.observe(true, true, true, true, 2);
 
-        assertFalse(tracker.observe(false, true, true, 3));
+        assertFalse(tracker.observe(false, true, true, true, 3));
         assertEquals(0, tracker.getSuspiciousTicks());
+    }
+
+    @Test
+    void duplicateSamplesInOneServerTickCountOnlyOnce() {
+        AirStuckGroundEvidenceTracker tracker = createTracker();
+
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        assertEquals(1, tracker.getSuspiciousTicks());
     }
 
     @Test
     void repeatedAlertsAreRateLimited() {
         AirStuckGroundEvidenceTracker tracker = createTracker();
 
-        assertFalse(tracker.observe(true, true, true, 1));
-        assertFalse(tracker.observe(true, true, true, 2));
-        assertFalse(tracker.observe(true, true, true, 3));
-        assertTrue(tracker.observe(true, true, true, 4));
+        assertFalse(tracker.observe(true, true, true, true, 1));
+        assertFalse(tracker.observe(true, true, true, true, 2));
+        assertFalse(tracker.observe(true, true, true, true, 3));
+        assertTrue(tracker.observe(true, true, true, true, 4));
 
-        assertFalse(tracker.observe(true, true, true, 5));
-        assertFalse(tracker.observe(true, true, true, 13));
-        assertTrue(tracker.observe(true, true, true, 14));
+        for (long tick = 5; tick <= 13; tick++) {
+            assertFalse(tracker.observe(true, true, true, true, tick));
+        }
+        assertTrue(tracker.observe(true, true, true, true, 14));
     }
 }

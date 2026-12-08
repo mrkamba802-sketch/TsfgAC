@@ -46,6 +46,9 @@ checks:
     ground:
       enabled: true
       required-suspicious-ticks: 8
+      # Keep suspicious packet confirmations for up to two seconds when an
+      # otherwise idle player does not send movement packets every tick.
+      maximum-evidence-gap-ticks: 40
       maximum-vertical-delta: 0.01
       maximum-vertical-velocity: 0.03
       repeat-flag-interval-ticks: 60

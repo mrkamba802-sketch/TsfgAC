@@ -85,6 +85,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 groundConfig.set("required-suspicious-ticks", 8);
                 groundConfigChanged = true;
             }
+            if (!groundConfig.contains("maximum-evidence-gap-ticks")) {
+                groundConfig.set("maximum-evidence-gap-ticks", 40);
+                groundConfigChanged = true;
+            }
             if (!groundConfig.contains("maximum-vertical-delta")) {
                 groundConfig.set("maximum-vertical-delta", 0.01);
                 groundConfigChanged = true;

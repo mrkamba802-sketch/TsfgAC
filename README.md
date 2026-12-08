@@ -77,7 +77,7 @@ Each occurrence is delivered separately in order. With the default 3-second inte
 
 ### AirStuck
 
-AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. The Air subcheck looks for frozen movement while unsupported after falling evidence; the Ground subcheck looks for repeated client/server ground-state disagreement while collision shapes confirm support and vertical movement is stable. Ground mode only alerts and never teleports the player. The Air subcheck can return a confirmed player to the last server-confirmed grounded position from the current jump. Both are experimental heuristics and should be tested on a staging server.
+AirStuck consumes PacketEvents' player-flying packet family and combines queued packet position samples with server-side collision/context checks. The Air subcheck looks for frozen movement while unsupported after falling evidence; the Ground subcheck looks for repeated client/server ground-state disagreement while collision shapes confirm support and vertical movement is stable. Ground confirmations are counted once per server tick and may be separated by up to the configured `maximum-evidence-gap-ticks` (default: 40 ticks), because an idle client does not send movement packets every tick. A missing packet is not treated as positive evidence. Ground mode only alerts and never teleports the player. The Air subcheck can return a confirmed player to the last server-confirmed grounded position from the current jump. These are experimental heuristics: a client-side toggle that sends no observable packet or movement difference cannot be detected by the server, so test with the specific cheat on a staging server.
 
 ### NoFall
 

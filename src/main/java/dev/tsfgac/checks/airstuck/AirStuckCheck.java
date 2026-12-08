@@ -57,6 +57,7 @@ public final class AirStuckCheck implements PacketCheck {
     private final double groundVerticalDelta;
     private final double groundVerticalVelocity;
     private final int groundRequiredTicks;
+    private final int groundMaximumEvidenceGapTicks;
     private final int groundRepeatIntervalTicks;
 
     private final boolean ignoreCreative;
@@ -126,6 +127,7 @@ public final class AirStuckCheck implements PacketCheck {
         this.groundVerticalDelta = nonNegative(ground, "maximum-vertical-delta", 0.01);
         this.groundVerticalVelocity = nonNegative(ground, "maximum-vertical-velocity", 0.03);
         this.groundRequiredTicks = Math.max(3, integer(ground, "required-suspicious-ticks", 8));
+        this.groundMaximumEvidenceGapTicks = Math.max(1, integer(ground, "maximum-evidence-gap-ticks", 40));
         this.groundRepeatIntervalTicks = Math.max(20, integer(ground, "repeat-flag-interval-ticks", 60));
 
         ConfigurationSection exemptions = config.getConfigurationSection("exemptions");
@@ -592,14 +594,17 @@ public final class AirStuckCheck implements PacketCheck {
     }
 
     private void evaluateGroundCheck(Player player, PlayerState state, long tick) {
-        if (!groundCheckEnabled || state.lastPacketCount == 0) {
+        if (!groundCheckEnabled) {
             state.groundTracker.reset();
             return;
         }
 
-        // Every packet in this server tick must claim airborne while the
-        // server confirms collision support and vertical motion stays stable.
-        boolean clientClaimsAirborne = state.pendingClientAirbornePackets > 0
+        // Count at most one contradictory packet sample per server tick.
+        // Standing clients may not send a movement packet on every tick, so
+        // missing packets preserve recent evidence instead of erasing it.
+        boolean hasClientMovementSample = state.lastPacketCount > 0;
+        boolean clientClaimsAirborne = hasClientMovementSample
+                && state.pendingClientAirbornePackets > 0
                 && state.pendingClientGroundPackets == 0;
         double serverDeltaY = player.getY() - state.lastY;
         double verticalVelocity = player.getVelocity().getY();
@@ -607,7 +612,11 @@ public final class AirStuckCheck implements PacketCheck {
                 && Math.abs(verticalVelocity) <= groundVerticalVelocity;
 
         if (state.groundTracker.observe(
-                true, clientClaimsAirborne, verticallyStable, tick
+                true,
+                hasClientMovementSample,
+                clientClaimsAirborne,
+                verticallyStable,
+                tick
         )) {
             int violations = alerts.recordViolation(player, checkName + " (Ground)");
             if (debug) {
@@ -652,7 +661,8 @@ public final class AirStuckCheck implements PacketCheck {
     private AirStuckGroundEvidenceTracker newGroundTracker() {
         return new AirStuckGroundEvidenceTracker(
                 groundRequiredTicks,
-                groundRepeatIntervalTicks
+                groundRepeatIntervalTicks,
+                groundMaximumEvidenceGapTicks
         );
     }
 
