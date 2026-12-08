@@ -548,6 +548,12 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimAiConfig = getConfig().createSection("aim-ai");
             aimAiConfig.set("enabled", true);
         }
+        String previousDefaultAiAlertFormat = "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%";
+        String currentDefaultAiAlertFormat = "&c[AIM-AI] &8—> &f{player} &8| {percent} %";
+        if (previousDefaultAiAlertFormat.equals(aimAiConfig.getString("alerts.format"))) {
+            aimAiConfig.set("alerts.format", currentDefaultAiAlertFormat);
+            aimAiConfigChanged = true;
+        }
         Object[][] aimAiDefaults = {
             {"training.cheat-hits", 65},
             {"training.legit-hits", 80},
@@ -559,7 +565,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"detection.evidence-window-ms", 10000},
             {"alerts.enabled", true},
             {"alerts.cooldown-ms", 5000},
-            {"alerts.format", "&c[AI] &f{check} &8| &f{player} &8| &c{percent}%"},
+            {"alerts.format", "&c[AIM-AI] &8—> &f{player} &8| {percent} %"},
+            {"alerts.colors.medium", "&e"},
+            {"alerts.colors.high", "&c"},
             {"data-file", "aim-ai/training-data.yml"}
         };
         for (Object[] setting : aimAiDefaults) {
