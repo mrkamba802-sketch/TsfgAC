@@ -27,6 +27,27 @@ class ClickPearlMathTest {
         assertTrue(ClickPearlMath.isSelectionStable(0L, 0L));
     }
 
+
+    @Test
+    void packetActionInsideWindowIsRecent() {
+        assertTrue(ClickPearlMath.isRecent(1_000_000_000L, 800_000_000L, 250_000_000L));
+    }
+
+    @Test
+    void packetActionOutsideWindowIsNotRecent() {
+        assertFalse(ClickPearlMath.isRecent(1_000_000_000L, 700_000_000L, 250_000_000L));
+    }
+
+    @Test
+    void missingPacketActionIsNotRecent() {
+        assertFalse(ClickPearlMath.isRecent(1_000_000_000L, 0L, 250_000_000L));
+    }
+
+    @Test
+    void futurePacketTimestampIsNotRecent() {
+        assertFalse(ClickPearlMath.isRecent(1_000_000_000L, 1_100_000_000L, 250_000_000L));
+    }
+
     @Test
     void negativeElapsedTimeIsNeverTreatedAsStable() {
         assertFalse(ClickPearlMath.isSelectionStable(-1L, 75_000_000L));

@@ -362,12 +362,26 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             clickPearlConfig = checksConfig.createSection("click-pearl");
             clickPearlConfig.set("enabled", true);
             clickPearlConfig.set("check-name", "ClickPearl");
-            clickPearlConfig.set("minimum-held-time-ms", 75);
+            clickPearlConfig.set("minimum-held-time-ms", 100);
+            clickPearlConfig.set("inventory-click-window-ms", 350);
+            clickPearlConfig.set("rapid-slot-swap-window-ms", 250);
             clickPearlConfig.set("allow-offhand", true);
             clickPearlConfig.set("debug.enabled", false);
         }
         if (!clickPearlConfig.contains("minimum-held-time-ms")) {
-            clickPearlConfig.set("minimum-held-time-ms", 75);
+            clickPearlConfig.set("minimum-held-time-ms", 100);
+            clickPearlConfigChanged = true;
+        }
+        if (clickPearlConfig.getLong("minimum-held-time-ms", 100L) == 75L) {
+            clickPearlConfig.set("minimum-held-time-ms", 100);
+            clickPearlConfigChanged = true;
+        }
+        if (!clickPearlConfig.contains("inventory-click-window-ms")) {
+            clickPearlConfig.set("inventory-click-window-ms", 350);
+            clickPearlConfigChanged = true;
+        }
+        if (!clickPearlConfig.contains("rapid-slot-swap-window-ms")) {
+            clickPearlConfig.set("rapid-slot-swap-window-ms", 250);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("allow-offhand")) {
@@ -464,7 +478,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             );
         }
 
-        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null || aimACheck != null || aimBCheck != null) {
+        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null
+                || aimACheck != null || aimBCheck != null || clickPearlCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -487,6 +502,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             if (aimBCheck != null) {
                 packetCheckManager.registerCheck(aimBCheck);
                 getLogger().info("Aim-B packet check enabled.");
+            }
+
+            if (clickPearlCheck != null) {
+                packetCheckManager.registerCheck(clickPearlCheck);
+                getLogger().info("ClickPearl packet check enabled.");
             }
 
             packetEventsHook = new PacketEventsHook(this, packetCheckManager);

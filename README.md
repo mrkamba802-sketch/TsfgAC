@@ -15,7 +15,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
 - Velocity compares the first two ticks of movement with Paper's knockback impulse, skips hits opposed by existing momentum, and requires five repeated near-zero responses before an alert; it is alert-only.
-- ClickPearl blocks main-hand pearl use immediately after a transient hotbar/inventory swap; normal use from a stable selected slot and offhand use are allowed by default.
+- ClickPearl combines Bukkit events with PacketEvents slot-change and container-click tracking to block main-hand pearl use after a rapid inventory/hotbar swap; offhand use is allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 - Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
 - FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
@@ -97,7 +97,7 @@ NoWeb measures the swept player bounding box between server movement events, so 
 
 ### ClickPearl
 
-ClickPearl enforces that an ender pearl must be genuinely held before it can be thrown. It cancels main-hand pearl interaction when the selected hotbar slot was changed too recently, including a pearl moved into the selected slot by an inventory click. The default minimum stable hold time is 75 ms. A pearl already in the selected slot is allowed, and offhand use is allowed by default. This is a conservative server-side heuristic: a legitimate rapid slot-switch-and-throw within the configured interval can also be cancelled, so tune `minimum-held-time-ms` for the server and test with the client versions in use.
+ClickPearl enforces that an ender pearl must be genuinely held before it can be thrown. It combines Bukkit interaction/inventory events with raw PacketEvents `HELD_ITEM_CHANGE` and `CLICK_WINDOW` tracking, catching fast slot-change sequences and inventory clicks that are not reliably represented by the expected Bukkit event order. Main-hand pearl use is cancelled when a slot change, rapid slot swap, or inventory click is followed by a throw inside the configured windows. The defaults are 100 ms for a stable selected slot, 350 ms after an inventory-click packet, and 250 ms for rapid slot swaps. A pearl already selected and held normally is allowed, and offhand use is allowed by default. Because the server cannot know which keybind a client mod used, legitimate throws immediately after inventory actions can also be cancelled; tune the windows for the server and verify with the target client on a staging server.
 
 ## Aim-A
 
