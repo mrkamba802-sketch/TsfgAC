@@ -293,27 +293,32 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             velocityConfig = checksConfig.createSection("velocity");
             velocityConfig.set("enabled", true);
             velocityConfig.set("check-name", "Velocity");
-            velocityConfig.set("minimum-horizontal-impulse", 0.12);
-            velocityConfig.set("sample-ticks", 2);
+            velocityConfig.set("minimum-horizontal-impulse", 0.20);
+            velocityConfig.set("sample-ticks", 3);
             velocityConfig.set("expected-displacement-multiplier", 1.25);
             velocityConfig.set("minimum-opposing-initial-speed", 0.06);
-            velocityConfig.set("minimum-response-ratio", 0.04);
-            velocityConfig.set("required-suspicious-events", 5);
-            velocityConfig.set("evidence-window-ms", 12000);
+            velocityConfig.set("minimum-response-ratio", 0.01);
+            velocityConfig.set("maximum-horizontal-displacement", 0.08);
+            velocityConfig.set("required-suspicious-events", 8);
+            velocityConfig.set("evidence-window-ms", 20000);
             velocityConfig.set("debug.enabled", false);
         }
         if (!velocityConfig.contains("minimum-horizontal-impulse")) {
-            velocityConfig.set("minimum-horizontal-impulse", 0.12);
+            velocityConfig.set("minimum-horizontal-impulse", 0.20);
+            velocityConfigChanged = true;
+        }
+        if (Math.abs(velocityConfig.getDouble("minimum-horizontal-impulse", 0.20) - 0.12) < 0.000001) {
+            velocityConfig.set("minimum-horizontal-impulse", 0.20);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("sample-ticks")) {
             velocityConfig.set("sample-ticks", 2);
             velocityConfigChanged = true;
         }
-        // Migrate built-in defaults that were too sensitive to player input
-        // during the old four-tick displacement window.
-        if (velocityConfig.getInt("sample-ticks", 2) == 4) {
-            velocityConfig.set("sample-ticks", 2);
+        // Use a slightly longer sample and stricter grounded-melee-only evidence.
+        if (velocityConfig.getInt("sample-ticks", 3) == 2
+                || velocityConfig.getInt("sample-ticks", 3) == 4) {
+            velocityConfig.set("sample-ticks", 3);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("expected-displacement-multiplier")) {
@@ -325,27 +330,34 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("minimum-response-ratio")) {
-            velocityConfig.set("minimum-response-ratio", 0.04);
+            velocityConfig.set("minimum-response-ratio", 0.01);
             velocityConfigChanged = true;
         }
-        if (Math.abs(velocityConfig.getDouble("minimum-response-ratio", 0.04) - 0.12) < 0.000001) {
-            velocityConfig.set("minimum-response-ratio", 0.04);
+        if (Math.abs(velocityConfig.getDouble("minimum-response-ratio", 0.01) - 0.04) < 0.000001
+                || Math.abs(velocityConfig.getDouble("minimum-response-ratio", 0.01) - 0.12) < 0.000001) {
+            velocityConfig.set("minimum-response-ratio", 0.01);
+            velocityConfigChanged = true;
+        }
+        if (!velocityConfig.contains("maximum-horizontal-displacement")) {
+            velocityConfig.set("maximum-horizontal-displacement", 0.08);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("required-suspicious-events")) {
-            velocityConfig.set("required-suspicious-events", 5);
+            velocityConfig.set("required-suspicious-events", 8);
             velocityConfigChanged = true;
         }
-        if (velocityConfig.getInt("required-suspicious-events", 5) == 3) {
-            velocityConfig.set("required-suspicious-events", 5);
+        if (velocityConfig.getInt("required-suspicious-events", 8) == 5
+                || velocityConfig.getInt("required-suspicious-events", 8) == 3) {
+            velocityConfig.set("required-suspicious-events", 8);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("evidence-window-ms")) {
-            velocityConfig.set("evidence-window-ms", 12000);
+            velocityConfig.set("evidence-window-ms", 20000);
             velocityConfigChanged = true;
         }
-        if (velocityConfig.getLong("evidence-window-ms", 12000L) == 8000L) {
-            velocityConfig.set("evidence-window-ms", 12000);
+        if (velocityConfig.getLong("evidence-window-ms", 20000L) == 12000L
+                || velocityConfig.getLong("evidence-window-ms", 20000L) == 8000L) {
+            velocityConfig.set("evidence-window-ms", 20000);
             velocityConfigChanged = true;
         }
         if (!velocityConfig.contains("debug.enabled")) {
@@ -396,6 +408,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
         if (clickPearlConfig.getLong("rapid-slot-swap-window-ms", 300L) == 250L) {
             clickPearlConfig.set("rapid-slot-swap-window-ms", 300);
+            clickPearlConfigChanged = true;
+        }
+        if (!clickPearlConfig.contains("alert-cooldown-ms")) {
+            clickPearlConfig.set("alert-cooldown-ms", 5000);
             clickPearlConfigChanged = true;
         }
         if (!clickPearlConfig.contains("allow-offhand")) {

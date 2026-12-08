@@ -58,6 +58,34 @@ class VelocityMathTest {
     }
 
     @Test
+    void lateralMovementMakesVelocitySampleInconclusive() {
+        assertFalse(VelocityMath.isStationaryHorizontalDisplacement(
+                0.0, 0.25, 0.08
+        ));
+    }
+
+    @Test
+    void counterMovementMakesVelocitySampleInconclusive() {
+        assertFalse(VelocityMath.isStationaryHorizontalDisplacement(
+                -0.15, 0.0, 0.08
+        ));
+    }
+
+    @Test
+    void tinyHorizontalMovementCanBeEvaluated() {
+        assertTrue(VelocityMath.isStationaryHorizontalDisplacement(
+                0.03, 0.02, 0.08
+        ));
+    }
+
+    @Test
+    void invalidMovementIsNeverStationaryEvidence() {
+        assertFalse(VelocityMath.isStationaryHorizontalDisplacement(
+                Double.NaN, 0.0, 0.08
+        ));
+    }
+
+    @Test
     void invalidExpectedDistanceIsInconclusive() {
         assertTrue(Double.isInfinite(VelocityMath.projectedResponseRatio(
                 1.0, 0.0, 1.0, 0.0, 0.0

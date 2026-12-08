@@ -25,12 +25,11 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Alert-only AntiKnockback check.
+ * Highly conservative, alert-only AntiKnockback check.
  *
- * It samples the direction-aligned player displacement after a real Paper
- * knockback event. The impulse and effective resistance are read from the
- * event/player attributes rather than assuming a fixed amount of knockback.
- * A clear collision path and repeated low-response samples are required.
+ * It samples only grounded direct-melee hits. Any meaningful horizontal
+ * movement in any direction makes the sample inconclusive, and repeated
+ * almost-zero responses are required before an alert is raised.
  */
 public final class VelocityCheck implements Listener {
 
@@ -41,6 +40,7 @@ public final class VelocityCheck implements Listener {
     private final double expectedDisplacementMultiplier;
     private final double minimumOpposingInitialSpeed;
     private final double minimumResponseRatio;
+    private final double maximumHorizontalDisplacement;
     private final int sampleTicks;
     private final int requiredSuspiciousEvents;
     private final long evidenceWindowNanos;
@@ -59,7 +59,7 @@ public final class VelocityCheck implements Listener {
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "Velocity");
         this.minimumHorizontalImpulse = bounded(
-                config, "minimum-horizontal-impulse", 0.12, 0.05, 1.0
+                config, "minimum-horizontal-impulse", 0.20, 0.05, 1.0
         );
         this.expectedDisplacementMultiplier = bounded(
                 config, "expected-displacement-multiplier", 1.25, 0.5, 3.0
@@ -68,16 +68,18 @@ public final class VelocityCheck implements Listener {
                 config, "minimum-opposing-initial-speed", 0.06, 0.0, 0.5
         );
         this.minimumResponseRatio = bounded(
-                config, "minimum-response-ratio", 0.04, 0.01, 0.50
+                config, "minimum-response-ratio", 0.01, 0.001, 0.50
         );
-        // A short window sees the initial knockback before sustained player
-        // input has much time to counter-steer it.
-        this.sampleTicks = clamp(config.getInt("sample-ticks", 2), 2, 6);
+        this.maximumHorizontalDisplacement = bounded(
+                config, "maximum-horizontal-displacement", 0.08, 0.01, 0.50
+        );
+        // Three ticks reduce sensitivity to one-tick timing and packet jitter.
+        this.sampleTicks = clamp(config.getInt("sample-ticks", 3), 2, 6);
         this.requiredSuspiciousEvents = clamp(
-                config.getInt("required-suspicious-events", 5), 3, 12
+                config.getInt("required-suspicious-events", 8), 3, 12
         );
         this.evidenceWindowNanos = clamp(
-                config.getLong("evidence-window-ms", 12000L), 3000L, 30_000L
+                config.getLong("evidence-window-ms", 20000L), 3000L, 30_000L
         ) * 1_000_000L;
 
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
@@ -93,7 +95,8 @@ public final class VelocityCheck implements Listener {
         UUID playerId = player.getUniqueId();
         cancelPending(playerId);
 
-        if (!isEligible(player) || !isRelevantCause(event.getCause())) {
+        if (!isEligible(player) || !player.isOnGround()
+                || !isRelevantCause(event.getCause())) {
             return;
         }
 
@@ -181,6 +184,23 @@ public final class VelocityCheck implements Listener {
         double deltaX = current.getX() - sample.origin.getX();
         double deltaZ = current.getZ() - sample.origin.getZ();
         double expectedDistance = sample.impulse * expectedDisplacementMultiplier;
+
+        // Any meaningful horizontal movement in any direction makes the sample
+        // inconclusive. This prevents strafing, counter-steering and ordinary
+        // movement from looking like absent knockback response.
+        if (!VelocityMath.isStationaryHorizontalDisplacement(
+                deltaX, deltaZ, maximumHorizontalDisplacement
+        )) {
+            resetEvidence(playerId);
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " skipped=player-moved-horizontally"
+                        + " displacement=" + round(Math.hypot(deltaX, deltaZ)));
+            }
+            finishSample(playerId, sample);
+            return;
+        }
 
         if (hasBlockedPath(sample, expectedDistance)) {
             resetEvidence(playerId);
@@ -277,10 +297,10 @@ public final class VelocityCheck implements Listener {
     }
 
     private boolean isRelevantCause(EntityKnockbackEvent.Cause cause) {
+        // Environmental, explosion and generic damage knockback vary too
+        // much between server mechanics; only inspect direct melee hits.
         return cause == EntityKnockbackEvent.Cause.ENTITY_ATTACK
-                || cause == EntityKnockbackEvent.Cause.SWEEP_ATTACK
-                || cause == EntityKnockbackEvent.Cause.EXPLOSION
-                || cause == EntityKnockbackEvent.Cause.DAMAGE;
+                || cause == EntityKnockbackEvent.Cause.SWEEP_ATTACK;
     }
 
     private boolean isEligible(Player player) {

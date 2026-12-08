@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Enforces that an ender pearl is actually held before it is thrown.
@@ -54,6 +55,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     private final long minimumHeldTimeNanos;
     private final long inventoryClickWindowNanos;
     private final long rapidSlotSwapWindowNanos;
+    private final long alertCooldownNanos;
     private final boolean allowOffhand;
     private final boolean debug;
 
@@ -65,6 +67,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
     // main thread and is only read in PacketEvents callbacks.
     private final Map<UUID, PacketActivity> packetActivity = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> hotbarPearlMasks = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastViolationAlertNanos = new ConcurrentHashMap<>();
 
     private BukkitTask snapshotTask;
 
@@ -85,6 +88,17 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         ) * 1_000_000L;
         this.rapidSlotSwapWindowNanos = Math.max(
                 0L, Math.min(2000L, config.getLong("rapid-slot-swap-window-ms", 300L))
+        ) * 1_000_000L;
+        long configuredCooldownMillis = Math.max(
+                1000L, Math.min(60_000L, config.getLong("alert-cooldown-ms", 5000L))
+        );
+        long globalAlertCooldownMillis = Math.max(
+                0L, (long) Math.ceil(plugin.getConfig().getDouble("alerts.cooldown-seconds", 3.0) * 1000.0)
+        );
+        // Keep this check's alert interval longer than AlertManager's global
+        // queue interval so a long attempt burst cannot build a delayed backlog.
+        this.alertCooldownNanos = Math.max(
+                configuredCooldownMillis, globalAlertCooldownMillis + 500L
         ) * 1_000_000L;
         this.allowOffhand = config.getBoolean("allow-offhand", true);
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
@@ -432,12 +446,11 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
                     + " &7eventHandPearl=&c" + eventHandHasPearl
                     + " &7slot=&f" + selectedSlot
                     + " &7reason=&c" + reason;
-            int violations = alerts.recordViolation(player, checkName, details);
+            queueViolation(playerId, details, "interaction-cancelled", reason);
 
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName
-                        + " vl=" + violations
                         + " hand=" + hand
                         + " serverHandPearl=" + serverHandHasPearl
                         + " eventHandPearl=" + eventHandHasPearl
@@ -527,7 +540,19 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         ));
     }
 
-    private void queueViolation(UUID playerId, String details, String action, String reason) {
+    private boolean queueViolation(UUID playerId, String details, String action, String reason) {
+        long now = System.nanoTime();
+        if (!claimViolationAlert(playerId, now)) {
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] uuid=" + playerId
+                        + " check=" + checkName
+                        + " alert-suppressed=per-player-cooldown"
+                        + " action=" + action
+                        + " reason=" + reason);
+            }
+            return false;
+        }
+
         if (debug) {
             plugin.getLogger().info("[CWguard debug] uuid=" + playerId
                     + " check=" + checkName
@@ -543,6 +568,19 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
                 alerts.recordViolation(player, checkName, details);
             }
         });
+        return true;
+    }
+
+    private boolean claimViolationAlert(UUID playerId, long now) {
+        AtomicBoolean claimed = new AtomicBoolean();
+        lastViolationAlertNanos.compute(playerId, (ignored, lastAlert) -> {
+            if (ClickPearlMath.isAlertCooldownElapsed(now, lastAlert, alertCooldownNanos)) {
+                claimed.set(true);
+                return now;
+            }
+            return lastAlert;
+        });
+        return claimed.get();
     }
 
     @EventHandler
@@ -552,6 +590,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         packetActivity.remove(playerId);
         hotbarPearlMasks.remove(playerId);
         authorizedPearlLaunches.remove(playerId);
+        lastViolationAlertNanos.remove(playerId);
     }
 
     public void clear() {
@@ -559,6 +598,7 @@ public final class ClickPearlCheck implements Listener, PacketCheck {
         packetActivity.clear();
         hotbarPearlMasks.clear();
         authorizedPearlLaunches.clear();
+        lastViolationAlertNanos.clear();
         if (snapshotTask != null) {
             snapshotTask.cancel();
             snapshotTask = null;

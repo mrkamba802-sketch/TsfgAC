@@ -8,6 +8,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ClickPearlMathTest {
 
     @Test
+    void firstViolationCanEmitAnAlert() {
+        assertTrue(ClickPearlMath.isAlertCooldownElapsed(
+                1_000_000_000L, null, 5_000_000_000L
+        ));
+    }
+
+    @Test
+    void repeatedAttemptsInsideCooldownDoNotQueueMoreAlerts() {
+        assertFalse(ClickPearlMath.isAlertCooldownElapsed(
+                2_000_000_000L, 1_000_000_000L, 5_000_000_000L
+        ));
+    }
+
+    @Test
+    void alertCanEmitAgainAfterCooldownExpires() {
+        assertTrue(ClickPearlMath.isAlertCooldownElapsed(
+                6_000_000_000L, 1_000_000_000L, 5_000_000_000L
+        ));
+    }
+
+    @Test
     void immediateSlotSwitchIsNotStable() {
         assertFalse(ClickPearlMath.isSelectionStable(0L, 75_000_000L));
     }

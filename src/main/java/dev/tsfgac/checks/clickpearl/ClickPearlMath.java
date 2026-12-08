@@ -30,6 +30,22 @@ public final class ClickPearlMath {
     }
 
     /**
+     * Returns true when a new alert may be emitted. A null last timestamp
+     * represents the first violation; subsequent attempts are suppressed
+     * until the per-player cooldown has elapsed.
+     */
+    public static boolean isAlertCooldownElapsed(
+            long nowNanos,
+            Long lastAlertNanos,
+            long cooldownNanos
+    ) {
+        if (lastAlertNanos == null || nowNanos < lastAlertNanos) {
+            return true;
+        }
+        return cooldownNanos <= 0L || nowNanos - lastAlertNanos >= cooldownNanos;
+    }
+
+    /**
      * Checks whether a packet action happened inside a monotonic time window.
      * A zero timestamp means no such action has been observed.
      */

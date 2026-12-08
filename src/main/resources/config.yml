@@ -317,17 +317,17 @@ checks:
   velocity:
     enabled: true
     check-name: "Velocity"
-    # Evaluate movement along the server-applied knockback direction.
-    # Resistance attributes from armor/equipment are included in Paper's event.
-    minimum-horizontal-impulse: 0.12
-    sample-ticks: 2
+    # Only evaluate direct melee knockback while the player is grounded.
+    minimum-horizontal-impulse: 0.20
+    sample-ticks: 3
     expected-displacement-multiplier: 1.25
-    # Samples with prior momentum directly opposing the hit are inconclusive.
     minimum-opposing-initial-speed: 0.06
-    # Require an almost absent response across more repeated hits.
-    minimum-response-ratio: 0.04
-    required-suspicious-events: 5
-    evidence-window-ms: 12000
+    # Any horizontal movement above this amount makes the sample inconclusive.
+    maximum-horizontal-displacement: 0.08
+    # Flag only an almost complete absence of knockback response.
+    minimum-response-ratio: 0.01
+    required-suspicious-events: 8
+    evidence-window-ms: 20000
     debug:
       enabled: false
 
@@ -340,6 +340,8 @@ checks:
     inventory-click-window-ms: 150
     # Track rapid slot-change sequences around pearl selection.
     rapid-slot-swap-window-ms: 300
+    # Coalesce repeated blocked attempts so staff alerts cannot accumulate.
+    alert-cooldown-ms: 5000
     allow-offhand: true
     debug:
       enabled: false

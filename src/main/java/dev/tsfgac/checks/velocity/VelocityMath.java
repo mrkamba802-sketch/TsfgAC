@@ -41,6 +41,24 @@ public final class VelocityMath {
     }
 
     /**
+     * Returns true only for near-stationary horizontal movement. Movement in
+     * another direction is inconclusive; it must not be interpreted as a
+     * missing knockback response.
+     */
+    public static boolean isStationaryHorizontalDisplacement(
+            double deltaX,
+            double deltaZ,
+            double maximumDisplacement
+    ) {
+        if (!Double.isFinite(deltaX) || !Double.isFinite(deltaZ)
+                || !Double.isFinite(maximumDisplacement)
+                || maximumDisplacement < 0.0) {
+            return false;
+        }
+        return Math.hypot(deltaX, deltaZ) <= maximumDisplacement;
+    }
+
+    /**
      * Returns displacement projected onto the impulse direction, divided by
      * the expected projected displacement. A non-finite or non-positive
      * expected distance is inconclusive and returns positive infinity.

@@ -14,8 +14,8 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
-- Velocity compares the first two ticks of movement with Paper's knockback impulse, skips hits opposed by existing momentum, and requires five repeated near-zero responses before an alert; it is alert-only.
-- ClickPearl cancels suspicious PacketEvents `USE_ITEM` and `PLAYER_BLOCK_PLACEMENT` packets before server processing, detects pearl-containing inventory-click packets and selected pearl slots, and validates player-fired pearl launches as a fallback; offhand use is allowed by default.
+- Velocity checks only grounded direct-melee knockback, skips samples with more than 0.08 blocks of horizontal movement in any direction, and requires eight almost-zero responses; it is deliberately conservative and alert-only.
+- ClickPearl cancels suspicious PacketEvents use attempts and validates player-fired pearl launches. All alert paths share a per-player cooldown (at least five seconds and longer than the global alert queue interval), so repeated attempts cannot build an endless delayed alert backlog; offhand use is allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 - Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
 - FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
@@ -99,7 +99,7 @@ NoWeb measures the swept player bounding box between server movement events, so 
 
 ### ClickPearl
 
-ClickPearl checks for quick pearl swapping. A main-hand use is cancelled when a pearl-related inventory click happened in the previous 150 ms, and PacketEvents cancels a main-hand use packet when a pearl hotbar slot was selected less than 50 ms earlier. Outside those short windows, a legitimate throw is allowed immediately when both `PlayerInteractEvent` and the live server inventory confirm a pearl in the actual hand. Offhand use remains allowed when configured. A player-fired `EnderPearl` still needs a short-lived authorization from that validated interaction; otherwise `ProjectileLaunchEvent` cancels it. These packet-sequence checks are best-effort and should be tested against the specific client/mod.
+ClickPearl checks for quick pearl swapping. A main-hand use is cancelled when a pearl-related inventory click happened in the previous 150 ms, and PacketEvents cancels a main-hand use packet when a pearl hotbar slot was selected less than 50 ms earlier. Outside those short windows, a legitimate throw is allowed immediately when both `PlayerInteractEvent` and the live server inventory confirm a pearl in the actual hand. Offhand use remains allowed when configured. A player-fired `EnderPearl` still needs a short-lived authorization from that validated interaction; otherwise `ProjectileLaunchEvent` cancels it. All violation sources share a per-player alert cooldown that is at least five seconds and longer than the global alert queue interval, so rapid repeated attempts are coalesced instead of creating delayed alerts. These packet-sequence checks are best-effort and should be tested against the specific client/mod.
 
 ## Aim-A
 
@@ -119,7 +119,7 @@ InvHit cancels incoming melee attack packets while a server-opened container win
 
 ### Velocity
 
-Velocity is a conservative, alert-only AntiKnockback heuristic. It evaluates only the first two server ticks after a meaningful knockback and skips samples when the player already had significant horizontal momentum directly opposing the incoming impulse. It requires five near-zero directional responses in a 12-second window, and a block collision on the impulse path makes the sample inconclusive. The event-provided impulse already reflects relevant knockback calculations; the check does not assume that every hit produces identical displacement. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
+Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It only evaluates grounded direct melee hits, waits three server ticks, and treats any horizontal displacement above 0.08 blocks in any direction as inconclusive. It requires eight near-zero directional responses in a 20-second window. This may miss some bypasses in exchange for fewer false positives. The event-provided impulse already reflects relevant knockback calculations; the check does not assume that every hit produces identical displacement. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
 
 ## NoSlow
 
