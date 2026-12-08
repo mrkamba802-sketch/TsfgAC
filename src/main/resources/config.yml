@@ -329,6 +329,16 @@ checks:
     debug:
       enabled: false
 
+  click-pearl:
+    enabled: true
+    check-name: "ClickPearl"
+    # Block main-hand pearl throws immediately after a temporary hotbar/inventory swap.
+    # A stable selected slot is allowed; offhand pearl use is allowed by default.
+    minimum-held-time-ms: 75
+    allow-offhand: true
+    debug:
+      enabled: false
+
   aim-a:
     enabled: true
     check-name: "Aim-A"

@@ -11,6 +11,7 @@ import dev.tsfgac.checks.noslow.NoSlowCheck;
 import dev.tsfgac.checks.reach.ReachCheck;
 import dev.tsfgac.checks.wallhit.WallHitCheck;
 import dev.tsfgac.checks.velocity.VelocityCheck;
+import dev.tsfgac.checks.clickpearl.ClickPearlCheck;
 import dev.tsfgac.listener.PlayerStateListener;
 import dev.tsfgac.packet.PacketCheckManager;
 import dev.tsfgac.packet.PacketEventsHook;
@@ -39,6 +40,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
     private VelocityCheck velocityCheck;
+    private ClickPearlCheck clickPearlCheck;
     private FakeHitCheck fakeHitCheck;
     private AimACheck aimACheck;
     private AimBCheck aimBCheck;
@@ -330,6 +332,39 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             velocityCheck = new VelocityCheck(this, velocityConfig, alertManager);
         }
 
+        // ClickPearl blocks pearl use that follows a transient hotbar/inventory swap.
+        ConfigurationSection clickPearlConfig = checksConfig.getConfigurationSection("click-pearl");
+        boolean clickPearlConfigChanged = clickPearlConfig == null;
+        if (clickPearlConfig == null) {
+            clickPearlConfig = checksConfig.createSection("click-pearl");
+            clickPearlConfig.set("enabled", true);
+            clickPearlConfig.set("check-name", "ClickPearl");
+            clickPearlConfig.set("minimum-held-time-ms", 75);
+            clickPearlConfig.set("allow-offhand", true);
+            clickPearlConfig.set("debug.enabled", false);
+        }
+        if (!clickPearlConfig.contains("minimum-held-time-ms")) {
+            clickPearlConfig.set("minimum-held-time-ms", 75);
+            clickPearlConfigChanged = true;
+        }
+        if (!clickPearlConfig.contains("allow-offhand")) {
+            clickPearlConfig.set("allow-offhand", true);
+            clickPearlConfigChanged = true;
+        }
+        if (!clickPearlConfig.contains("debug.enabled")) {
+            clickPearlConfig.set("debug.enabled", false);
+            clickPearlConfigChanged = true;
+        }
+        if (clickPearlConfigChanged) {
+            saveConfig();
+        }
+        if (clickPearlConfig.getBoolean("enabled", true)) {
+            clickPearlCheck = new ClickPearlCheck(this, clickPearlConfig, alertManager);
+            for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
+                clickPearlCheck.initialize(online);
+            }
+        }
+
         // Add Aim-A defaults for existing config files without overwriting
         // thresholds already chosen by the server owner.
         ConfigurationSection aimAConfig = checksConfig.getConfigurationSection("aim-a");
@@ -461,6 +496,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("Velocity knockback response check enabled (alert-only).");
         }
 
+        if (clickPearlCheck != null) {
+            getServer().getPluginManager().registerEvents(clickPearlCheck, this);
+            getLogger().info("ClickPearl held-item enforcement enabled.");
+        }
+
         if (fakeHitCheck != null) {
             getServer().getPluginManager().registerEvents(fakeHitCheck, this);
             getLogger().info("FakeHit decoy check enabled.");
@@ -478,7 +518,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
-                && wallHitCheck == null && reachCheck == null && velocityCheck == null && fakeHitCheck == null
+                && wallHitCheck == null && reachCheck == null && velocityCheck == null
+                && clickPearlCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null) {
             getLogger().info("All checks are disabled in config.yml.");
         }
@@ -648,6 +689,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (velocityCheck != null) {
             velocityCheck.clear();
         }
+        if (clickPearlCheck != null) {
+            clickPearlCheck.clear();
+        }
         if (fakeHitCheck != null) {
             fakeHitCheck.clear();
         }
@@ -670,6 +714,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         wallHitCheck = null;
         reachCheck = null;
         velocityCheck = null;
+        clickPearlCheck = null;
         fakeHitCheck = null;
         aimACheck = null;
         aimBCheck = null;

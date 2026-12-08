@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `FakeHit`, `Aim-A`, `Aim-B`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -15,6 +15,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
 - Velocity compares post-knockback movement with Paper's applied impulse, uses the player's effective knockback-resistance attribute, and is alert-only.
+- ClickPearl blocks main-hand pearl use immediately after a transient hotbar/inventory swap; normal use from a stable selected slot and offhand use are allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 - Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
 - FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
@@ -94,7 +95,11 @@ When enabled, NoFall uses a configurable correction sequence after a flag and ap
 
 NoWeb measures the swept player bounding box between server movement events, so it can detect a fast traversal even when the player ends the movement event outside the cobweb. Horizontal limits use the effective movement-speed attribute, which includes vanilla Speed potion levels and other legitimate attribute modifiers. Elytra gliding, riptide, vehicles, flight, teleportation (including pearl teleports), liquids, climbing, and externally applied velocity are treated as exemptions or grace contexts. A confirmed bypass is rolled back to the last safe position before the web. First-contact momentum has a wider allowance, ordinary movement inside webs is ignored, and queued NoWeb alerts are cleared when movement becomes legitimate again.
 
-### Aim-A
+### ClickPearl
+
+ClickPearl enforces that an ender pearl must be genuinely held before it can be thrown. It cancels main-hand pearl interaction when the selected hotbar slot was changed too recently, including a pearl moved into the selected slot by an inventory click. The default minimum stable hold time is 75 ms. A pearl already in the selected slot is allowed, and offhand use is allowed by default. This is a conservative server-side heuristic: a legitimate rapid slot-switch-and-throw within the configured interval can also be cancelled, so tune `minimum-held-time-ms` for the server and test with the client versions in use.
+
+## Aim-A
 
 Aim-A analyses incoming rotation packets. GCD evaluates whether a rolling series of yaw/pitch deltas fits a plausible vanilla mouse sensitivity quantum. Its defaults now evaluate from 36 samples, every 8 new samples, and flag after two consecutive low-fit windows. SNAP looks for repeated large turns followed shortly by attacks that land very close to a real living target; it requires multiple events and distinct targets. GCD and SNAP use separate alert counters and appear as `Aim-A (GCD)` and `Aim-A (SNAP)`. They are alert-only heuristics and need calibration with ordinary players, different input devices, latency, and aim-assist test clients before any punishment is considered.
 
