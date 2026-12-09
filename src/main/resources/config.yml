@@ -246,6 +246,23 @@ checks:
     evidence-window-ms: 20000
     alert-cooldown-ms: 6000
 
+  baritone-c:
+    enabled: true
+    check-name: "Baritone-C"
+
+    # Independent Bukkit BlockBreakEvent analysis. It requires a long series
+    # of same-material breaks with repeatable timing, a consistent route and
+    # almost no camera movement; alert-only.
+    required-blocks: 8
+    maximum-break-interval-cv: 0.12
+    minimum-straight-path-ratio: 0.83
+    maximum-camera-delta-degrees: 1.25
+    minimum-stable-camera-ratio: 0.875
+    maximum-average-break-interval-ms: 1000
+    maximum-target-step: 2
+    evidence-window-ms: 20000
+    alert-cooldown-ms: 8000
+
   no-slow:
     enabled: true
     check-name: "NoSlow"

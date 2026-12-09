@@ -86,6 +86,27 @@ class VelocityMathTest {
     }
 
     @Test
+    void nearbyCollisionWithinExpectedDisplacementBlocksSample() {
+        assertTrue(VelocityMath.isObstacleWithinKnockbackPath(
+                0.42, 0.50, 0.10
+        ));
+    }
+
+    @Test
+    void distantCollisionDoesNotBlockSample() {
+        assertFalse(VelocityMath.isObstacleWithinKnockbackPath(
+                0.75, 0.50, 0.10
+        ));
+    }
+
+    @Test
+    void invalidCollisionDistanceIsNotTreatedAsBlocked() {
+        assertFalse(VelocityMath.isObstacleWithinKnockbackPath(
+                Double.NaN, 0.50, 0.10
+        ));
+    }
+
+    @Test
     void invalidExpectedDistanceIsInconclusive() {
         assertTrue(Double.isInfinite(VelocityMath.projectedResponseRatio(
                 1.0, 0.0, 1.0, 0.0, 0.0

@@ -204,6 +204,11 @@ public final class VelocityCheck implements Listener {
 
         if (hasBlockedPath(sample, expectedDistance)) {
             resetEvidence(playerId);
+            if (debug) {
+                plugin.getLogger().info("[CWguard debug] " + player.getName()
+                        + " check=" + checkName
+                        + " skipped=knockback-path-blocked-by-nearby-collision");
+            }
             finishSample(playerId, sample);
             return;
         }
@@ -240,20 +245,42 @@ public final class VelocityCheck implements Listener {
             return false;
         }
 
-        Location rayOrigin = sample.origin.clone().add(0.0, 0.9, 0.0);
+        // Probe the swept player hitbox, not only its centre line. A player
+        // standing flush against a wall can have the side of the 0.6-block-wide
+        // hitbox blocked even when a centre ray remains clear.
         Vector direction = new Vector(
                 sample.directionX, 0.0, sample.directionZ
         );
-        var hit = rayOrigin.getWorld().rayTraceBlocks(
-                rayOrigin,
-                direction,
-                probeDistance,
-                FluidCollisionMode.NEVER,
-                true
+        Vector perpendicular = new Vector(
+                -sample.directionZ, 0.0, sample.directionX
         );
-        return hit != null
-                && hit.getHitPosition().distance(rayOrigin.toVector())
-                        <= expectedDistance + 0.10;
+        double[] lateralOffsets = {-0.28, 0.0, 0.28};
+        double[] verticalOffsets = {0.10, 0.90, 1.70};
+
+        for (double lateral : lateralOffsets) {
+            for (double vertical : verticalOffsets) {
+                Location rayOrigin = sample.origin.clone()
+                        .add(perpendicular.clone().multiply(lateral))
+                        .add(0.0, vertical, 0.0);
+                var hit = rayOrigin.getWorld().rayTraceBlocks(
+                        rayOrigin,
+                        direction,
+                        probeDistance,
+                        FluidCollisionMode.NEVER,
+                        true
+                );
+                if (hit != null) {
+                    double hitDistance = hit.getHitPosition()
+                            .distance(rayOrigin.toVector());
+                    if (VelocityMath.isObstacleWithinKnockbackPath(
+                            hitDistance, expectedDistance, 0.10
+                    )) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private void recordSuspiciousResponse(

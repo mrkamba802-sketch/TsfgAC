@@ -59,6 +59,26 @@ public final class VelocityMath {
     }
 
     /**
+     * Returns true when a ray-traced collision is close enough to obstruct
+     * the expected knockback displacement. Invalid distances are inconclusive.
+     */
+    public static boolean isObstacleWithinKnockbackPath(
+            double obstacleDistance,
+            double expectedDistance,
+            double margin
+    ) {
+        if (!Double.isFinite(obstacleDistance)
+                || !Double.isFinite(expectedDistance)
+                || !Double.isFinite(margin)
+                || obstacleDistance < 0.0
+                || expectedDistance < 0.0
+                || margin < 0.0) {
+            return false;
+        }
+        return obstacleDistance <= expectedDistance + margin;
+    }
+
+    /**
      * Returns displacement projected onto the impulse direction, divided by
      * the expected projected displacement. A non-finite or non-positive
      * expected distance is inconclusive and returns positive infinity.

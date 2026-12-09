@@ -4,6 +4,7 @@ import dev.cwguard.alerts.AlertManager;
 import dev.cwguard.checks.airstuck.AirStuckCheck;
 import dev.cwguard.checks.baritone.BaritoneMiningCheck;
 import dev.cwguard.checks.baritone.BaritoneBCheck;
+import dev.cwguard.checks.baritone.BaritoneCCheck;
 import dev.cwguard.checks.fakehit.FakeHitCheck;
 import dev.cwguard.checks.aima.AimACheck;
 import dev.cwguard.checks.aimb.AimBCheck;
@@ -52,6 +53,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private NoWebCheck noWebCheck;
     private BaritoneMiningCheck baritoneMiningCheck;
     private BaritoneBCheck baritoneBCheck;
+    private BaritoneCCheck baritoneCCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
@@ -322,6 +324,39 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         }
         if (baritoneBConfig.getBoolean("enabled", true)) {
             baritoneBCheck = new BaritoneBCheck(this, baritoneBConfig, alertManager);
+        }
+
+        ConfigurationSection baritoneCConfig =
+                checksConfig.getConfigurationSection("baritone-c");
+        boolean baritoneCConfigChanged = baritoneCConfig == null;
+        if (baritoneCConfig == null) {
+            baritoneCConfig = checksConfig.createSection("baritone-c");
+        }
+        Object[][] baritoneCDefaults = {
+            {"enabled", true},
+            {"check-name", "Baritone-C"},
+            {"required-blocks", 8},
+            {"maximum-break-interval-cv", 0.12},
+            {"minimum-straight-path-ratio", 0.83},
+            {"maximum-camera-delta-degrees", 1.25},
+            {"minimum-stable-camera-ratio", 0.875},
+            {"maximum-average-break-interval-ms", 1000},
+            {"maximum-target-step", 2},
+            {"evidence-window-ms", 20000},
+            {"alert-cooldown-ms", 8000}
+        };
+        for (Object[] setting : baritoneCDefaults) {
+            String key = (String) setting[0];
+            if (!baritoneCConfig.contains(key)) {
+                baritoneCConfig.set(key, setting[1]);
+                baritoneCConfigChanged = true;
+            }
+        }
+        if (baritoneCConfigChanged) {
+            saveConfig();
+        }
+        if (baritoneCConfig.getBoolean("enabled", true)) {
+            baritoneCCheck = new BaritoneCCheck(this, baritoneCConfig, alertManager);
         }
 
         ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
@@ -910,6 +945,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("Baritone-B PacketEvents mining-pattern check enabled (alert-only).");
         }
 
+        if (baritoneCCheck != null) {
+            getServer().getPluginManager().registerEvents(baritoneCCheck, this);
+            getLogger().info("Baritone-C successful-block-break pattern check enabled (alert-only).");
+        }
+
         if (noSlowCheck != null) {
             getServer().getPluginManager().registerEvents(noSlowCheck, this);
             noSlowCheck.start();
@@ -968,6 +1008,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (airStuckCheck == null && noFallCheck == null
                 && noWebCheck == null && noSlowCheck == null
+                && baritoneMiningCheck == null && baritoneBCheck == null && baritoneCCheck == null
                 && wallHitCheck == null && reachCheck == null && velocityCheck == null
                 && clickPearlCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null
@@ -1517,6 +1558,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (baritoneBCheck != null) {
             baritoneBCheck.clear();
         }
+        if (baritoneCCheck != null) {
+            baritoneCCheck.clear();
+        }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
         }
@@ -1563,6 +1607,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         noWebCheck = null;
         baritoneMiningCheck = null;
         baritoneBCheck = null;
+        baritoneCCheck = null;
         noSlowCheck = null;
         wallHitCheck = null;
         reachCheck = null;

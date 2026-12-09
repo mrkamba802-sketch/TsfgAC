@@ -88,6 +88,13 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 config, "suspicion-cancel-duration-ms", 3000L);
         this.alertCooldownNanos = millis(
                 config, "alert-cooldown-ms", 6000L);
+
+        // Seed the initial camera/world state for players already online
+        // (for example after /cwguard reload). Stationary clients may not send
+        // a rotation update before their first mining packet.
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            seedPlayer(player);
+        }
     }
 
     @Override
@@ -285,13 +292,7 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
-        MiningState state = states.computeIfAbsent(
-                event.getPlayer().getUniqueId(), ignored -> new MiningState());
-        synchronized (state) {
-            state.creativeOrSpectator = event.getPlayer().getGameMode() != GameMode.SURVIVAL;
-            state.worldId = event.getPlayer().getWorld().getUID();
-            resetEvidence(state);
-        }
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -300,23 +301,21 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 event.getPlayer().getUniqueId(), ignored -> new MiningState());
         synchronized (state) {
             state.creativeOrSpectator = event.getNewGameMode() != GameMode.SURVIVAL;
+            state.worldId = event.getPlayer().getWorld().getUID();
+            state.lastYaw = event.getPlayer().getLocation().getYaw();
+            state.hasRotation = true;
             resetEvidence(state);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onTeleport(PlayerTeleportEvent event) {
-        reset(event.getPlayer().getUniqueId());
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldChange(PlayerChangedWorldEvent event) {
-        MiningState state = states.computeIfAbsent(
-                event.getPlayer().getUniqueId(), ignored -> new MiningState());
-        synchronized (state) {
-            state.worldId = event.getPlayer().getWorld().getUID();
-            resetEvidence(state);
-        }
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -329,12 +328,15 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
         states.clear();
     }
 
-    private void reset(UUID playerId) {
-        MiningState state = states.get(playerId);
-        if (state != null) {
-            synchronized (state) {
-                resetEvidence(state);
-            }
+    private void seedPlayer(Player player) {
+        MiningState state = states.computeIfAbsent(
+                player.getUniqueId(), ignored -> new MiningState());
+        synchronized (state) {
+            state.creativeOrSpectator = player.getGameMode() != GameMode.SURVIVAL;
+            state.worldId = player.getWorld().getUID();
+            state.lastYaw = player.getLocation().getYaw();
+            state.hasRotation = true;
+            resetEvidence(state);
         }
     }
 

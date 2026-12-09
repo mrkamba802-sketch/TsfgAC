@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class BaritoneBCheck implements PacketCheck, Listener {
     private static final int MAX_PENDING = 8;
     private static final int MAX_CYCLES = 24;
+    private static final long FALLBACK_BREAK_DURATION_NANOS = 50_000_000L;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
@@ -72,6 +73,12 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
                 config, "maximum-average-break-duration-ms", 1250L);
         this.evidenceWindowNanos = millis(config, "evidence-window-ms", 20_000L);
         this.alertCooldownNanos = millis(config, "alert-cooldown-ms", 6000L);
+
+        // Stationary clients often send no rotation packet until they look
+        // around. Seed yaw/pitch from Bukkit so mining evidence is still usable.
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            seedPlayer(player);
+        }
     }
 
     @Override
@@ -125,9 +132,6 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
                 return;
             }
             if ("START_DIGGING".equals(action)) {
-                if (!state.hasRotation) {
-                    return;
-                }
                 state.pending.addLast(new PendingStart(
                         x, y, z, state.lastYaw, state.lastPitch, now));
                 while (state.pending.size() > MAX_PENDING) {
@@ -145,7 +149,12 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
 
             PendingStart start = removePending(state, x, y, z);
             if (start == null) {
-                return;
+                // Some clients omit START_DIGGING but still send a valid
+                // FINISHED_DIGGING for every completed target. Keep the STOP
+                // cadence observable instead of discarding the whole route.
+                start = new PendingStart(
+                        x, y, z, state.lastYaw, state.lastPitch,
+                        Math.max(1L, now - FALLBACK_BREAK_DURATION_NANOS));
             }
             long duration = now - start.startedAtNanos();
             if (duration <= 0L || duration > maximumAverageBreakDurationNanos) {
@@ -227,22 +236,17 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
-        MiningState state = states.computeIfAbsent(
-                event.getPlayer().getUniqueId(), ignored -> new MiningState());
-        synchronized (state) {
-            state.creativeOrSpectator = event.getPlayer().getGameMode() != GameMode.SURVIVAL;
-            resetEvidence(state);
-        }
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onTeleport(PlayerTeleportEvent event) {
-        reset(event.getPlayer().getUniqueId());
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldChange(PlayerChangedWorldEvent event) {
-        reset(event.getPlayer().getUniqueId());
+        seedPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -251,6 +255,9 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
                 event.getPlayer().getUniqueId(), ignored -> new MiningState());
         synchronized (state) {
             state.creativeOrSpectator = event.getNewGameMode() != GameMode.SURVIVAL;
+            state.lastYaw = event.getPlayer().getLocation().getYaw();
+            state.lastPitch = event.getPlayer().getLocation().getPitch();
+            state.hasRotation = true;
             resetEvidence(state);
         }
     }
@@ -260,19 +267,21 @@ public final class BaritoneBCheck implements PacketCheck, Listener {
         states.remove(event.getPlayer().getUniqueId());
     }
 
-    private void reset(UUID playerId) {
-        MiningState state = states.get(playerId);
-        if (state != null) {
-            synchronized (state) {
-                resetEvidence(state);
-            }
+    private void seedPlayer(Player player) {
+        MiningState state = states.computeIfAbsent(
+                player.getUniqueId(), ignored -> new MiningState());
+        synchronized (state) {
+            state.creativeOrSpectator = player.getGameMode() != GameMode.SURVIVAL;
+            state.lastYaw = player.getLocation().getYaw();
+            state.lastPitch = player.getLocation().getPitch();
+            state.hasRotation = true;
+            resetEvidence(state);
         }
     }
 
     private static void resetEvidence(MiningState state) {
         state.pending.clear();
         state.cycles.clear();
-        state.hasRotation = false;
     }
 
     public void clear() {

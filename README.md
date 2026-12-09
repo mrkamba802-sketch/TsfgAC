@@ -7,14 +7,14 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone-A`, `Baritone-B`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone-A`, `Baritone-B`, `Baritone-C`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
-- Velocity checks only grounded direct-melee knockback, skips samples with more than 0.08 blocks of horizontal movement in any direction, and requires eight almost-zero responses; it is deliberately conservative and alert-only.
+- Velocity checks grounded direct-melee knockback and tests the full width/height of the expected knockback path for nearby block collisions; obstructed responses are excluded rather than counted as AntiKnockback evidence. It requires eight repeated near-zero responses and is alert-only.
 - ClickPearl cancels suspicious PacketEvents use attempts and validates player-fired pearl launches. All alert paths share a per-player cooldown (at least five seconds and longer than the global alert queue interval), so repeated attempts cannot build an endless delayed alert backlog; offhand use is allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
 - Reach cancels out-of-range melee damage using the effective entity-interaction range and alerts after repeated suspicious attempts, including measured/allowed distance.
@@ -135,15 +135,19 @@ InvHit cancels incoming melee attack packets while a server-opened container win
 
 ### Velocity
 
-Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It only evaluates grounded direct melee hits, waits three server ticks, and treats any horizontal displacement above 0.08 blocks in any direction as inconclusive. It requires eight near-zero directional responses in a 20-second window. This may miss some bypasses in exchange for fewer false positives. The event-provided impulse already reflects relevant knockback calculations; the check does not assume that every hit produces identical displacement. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
+Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It only evaluates grounded direct melee hits, waits three server ticks, and treats any horizontal displacement above 0.08 blocks in any direction as inconclusive. Before treating a near-zero response as suspicious, it ray-traces nine paths spanning the player's approximate width and height in the knockback direction. If a nearby block intersects the swept hitbox before the expected displacement, the sample is discarded and prior evidence is reset. It still requires eight near-zero directional responses in a 20-second window. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
 
 ## Baritone-A [PacketEvents]
 
-Baritone-A is driven by incoming PacketEvents packets. It tracks player rotation and the `PLAYER_DIGGING` START, ABORT and STOP actions; it does not depend on Bukkit block-damage or block-break callbacks to build its evidence. Four completed targets are evaluated for regular packet cadence, a repeated horizontal straight-line direction with stable yaw, or repeated right-angle turns. Purely vertical shafts and predominantly vertical routes are excluded, so ordinary mining straight down is not treated as an automation signature. ABORT removes only the pending target and does not erase the completed sequence. On confirmation, the STOP packet that completes the pattern is cancelled, followed by a three-second lock on further digging and block-placement packets. Packet-only behavioural detection remains a heuristic and should be calibrated on a staging server.
+Baritone-A is driven by incoming PacketEvents packets. It tracks player rotation and the `PLAYER_DIGGING` START, ABORT and STOP actions; it does not depend on Bukkit block-damage or block-break callbacks. It initializes camera state for players already online, and can still build a cadence from completed STOP packets when a client omits the matching START. Four completed targets are evaluated for regular cadence, a repeated horizontal straight-line direction with stable yaw, or repeated right-angle turns. Predominantly vertical routes are excluded. ABORT removes only the pending target and does not erase completed evidence. On confirmation, the STOP packet that completes the pattern is cancelled, followed by a three-second lock on further digging and block-placement packets. Packet-only detection remains a heuristic and needs staging-server calibration.
 
 ## Baritone-B [PacketEvents]
 
-Baritone-B is a separate alert-only mining heuristic. It analyses PacketEvents START/ABORT/STOP sequences and requires a long horizontal sequence with highly repeatable block-break durations, regular target-start cadence, and almost no camera rotation. A vertical shaft, changing camera direction, or variable mining time is not sufficient evidence. Baritone-B never cancels mining packets; validate its alert thresholds against ordinary players, tools, enchantments, ping, and server load before using its alerts for enforcement.
+Baritone-B is a separate alert-only mining heuristic. It analyses PacketEvents START/ABORT/STOP sequences and requires a long horizontal sequence with repeatable break timing, regular target cadence, and almost no camera rotation. It now seeds the current view for already-online players and can evaluate STOP-only clients by using a bounded synthetic start time when START is omitted. A vertical shaft, changing camera direction, or variable mining time is not sufficient evidence. Baritone-B never cancels mining packets; validate its thresholds against ordinary players, tools, enchantments, ping, and server load before using its alerts for enforcement.
+
+### Baritone-C [Bukkit events]
+
+Baritone-C is an independent, alert-only check based on successful `BlockBreakEvent` events. It does not need to pair client START/STOP packets. The default signature requires eight unique blocks of the same material, a mostly straight three-dimensional route, highly repeatable break intervals, and almost unchanged camera direction inside a 20-second evidence window. This can cover clients whose packet sequence is not useful to A/B; it is still a behavioural heuristic, not proof of automation. Calibrate with ordinary mining, Efficiency tools, Haste, different block types, and server performance before using alerts for enforcement.
 
 ## NoSlow
 
