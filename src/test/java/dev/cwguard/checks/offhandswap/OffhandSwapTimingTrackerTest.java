@@ -55,12 +55,12 @@ class OffhandSwapTimingTrackerTest {
         long base = 8_000_000_000L;
 
         tracker.markTrigger(base, "TOTEM_POP");
-        assertFalse(tracker.recordSwap(base + 102_000_000L,
+        assertFalse(tracker.recordSwap(base + 202_000_000L,
                 "PLAYER_DIGGING").suspicious());
 
         tracker.markTrigger(base + 2_000_000_000L, "HEALTH_DROP");
         OffhandSwapTimingTracker.Outcome result = tracker.recordSwap(
-                base + 2_101_000_000L, "CLICK_WINDOW/changed-slot-45");
+                base + 2_201_000_000L, "CLICK_WINDOW/changed-slot-45");
 
         assertTrue(result.suspicious());
         assertEquals("STABLE", result.pattern());
