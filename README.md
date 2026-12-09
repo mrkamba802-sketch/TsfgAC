@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone`, `OffhandSwap`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone-A`, `Baritone-B`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -141,9 +141,9 @@ Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It 
 
 Baritone-A is driven by incoming PacketEvents packets. It tracks player rotation and the `PLAYER_DIGGING` START, ABORT and STOP actions; it does not depend on Bukkit block-damage or block-break callbacks to build its evidence. Four completed targets are evaluated for regular packet cadence, a repeated horizontal straight-line direction with stable yaw, or repeated right-angle turns. Purely vertical shafts and predominantly vertical routes are excluded, so ordinary mining straight down is not treated as an automation signature. ABORT removes only the pending target and does not erase the completed sequence. On confirmation, the STOP packet that completes the pattern is cancelled, followed by a three-second lock on further digging and block-placement packets. Packet-only behavioural detection remains a heuristic and should be calibrated on a staging server.
 
-## OffhandSwap
+## Baritone-B [PacketEvents]
 
-OffhandSwap is fully PacketEvents-based. Outgoing `UPDATE_HEALTH` and `ENTITY_STATUS` packets provide health-drop and totem-pop triggers; incoming `PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND`, `CLICK_WINDOW`, and creative inventory-slot packets are inspected for offhand changes. It recognizes inventory `SWAP` with offhand button 40, direct player-inventory slot 45 clicks, and changed-slot maps. Timing analysis now requires two repeated responses and tolerates moderate variation (fast responses, tightly repeated delays, or low-variance delays up to the configured pattern window). One manual swap is not enough. Set `checks.offhand-swap.debug.enabled: true` temporarily to log recognized offhand packets, trigger correlation, and why a sample did not flag.
+Baritone-B is a separate alert-only mining heuristic. It analyses PacketEvents START/ABORT/STOP sequences and requires a long horizontal sequence with highly repeatable block-break durations, regular target-start cadence, and almost no camera rotation. A vertical shaft, changing camera direction, or variable mining time is not sufficient evidence. Baritone-B never cancels mining packets; validate its alert thresholds against ordinary players, tools, enchantments, ping, and server load before using its alerts for enforcement.
 
 ## NoSlow
 

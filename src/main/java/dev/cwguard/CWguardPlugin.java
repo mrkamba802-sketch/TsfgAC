@@ -3,7 +3,7 @@ package dev.cwguard;
 import dev.cwguard.alerts.AlertManager;
 import dev.cwguard.checks.airstuck.AirStuckCheck;
 import dev.cwguard.checks.baritone.BaritoneMiningCheck;
-import dev.cwguard.checks.offhandswap.OffhandSwapCheck;
+import dev.cwguard.checks.baritone.BaritoneBCheck;
 import dev.cwguard.checks.fakehit.FakeHitCheck;
 import dev.cwguard.checks.aima.AimACheck;
 import dev.cwguard.checks.aimb.AimBCheck;
@@ -51,7 +51,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
     private BaritoneMiningCheck baritoneMiningCheck;
-    private OffhandSwapCheck offhandSwapCheck;
+    private BaritoneBCheck baritoneBCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
@@ -290,52 +290,38 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             baritoneMiningCheck = new BaritoneMiningCheck(this, baritoneConfig, alertManager);
         }
 
-        ConfigurationSection offhandSwapConfig =
-                checksConfig.getConfigurationSection("offhand-swap");
-        boolean offhandSwapConfigChanged = offhandSwapConfig == null;
-        if (offhandSwapConfig == null) {
-            offhandSwapConfig = checksConfig.createSection("offhand-swap");
+        ConfigurationSection baritoneBConfig =
+                checksConfig.getConfigurationSection("baritone-b");
+        boolean baritoneBConfigChanged = baritoneBConfig == null;
+        if (baritoneBConfig == null) {
+            baritoneBConfig = checksConfig.createSection("baritone-b");
         }
-        Object[][] offhandSwapDefaults = {
+        Object[][] baritoneBDefaults = {
             {"enabled", true},
-            {"check-name", "OffhandSwap"},
-            {"fast-delay-ms", 150.0},
-            {"stable-max-spread-ms", 15.0},
-            {"required-pattern-samples", 2},
-            {"maximum-pattern-delay-ms", 500},
-            {"maximum-correlation-ms", 3000},
+            {"check-name", "Baritone-B"},
+            {"required-blocks", 8},
+            {"maximum-start-interval-cv", 0.08},
+            {"maximum-break-duration-cv", 0.15},
+            {"maximum-camera-delta-degrees", 0.35},
+            {"minimum-stable-camera-ratio", 0.875},
+            {"maximum-target-step", 3},
+            {"maximum-average-start-interval-ms", 1250},
+            {"maximum-average-break-duration-ms", 1250},
             {"evidence-window-ms", 20000},
-            {"alert-cooldown-ms", 6000},
-            {"debug.enabled", false}
+            {"alert-cooldown-ms", 6000}
         };
-        for (Object[] setting : offhandSwapDefaults) {
+        for (Object[] setting : baritoneBDefaults) {
             String key = (String) setting[0];
-            if (!offhandSwapConfig.contains(key)) {
-                offhandSwapConfig.set(key, setting[1]);
-                offhandSwapConfigChanged = true;
+            if (!baritoneBConfig.contains(key)) {
+                baritoneBConfig.set(key, setting[1]);
+                baritoneBConfigChanged = true;
             }
         }
-        boolean legacyOffhandDefaults = offhandSwapConfig.getInt(
-                "required-pattern-samples", 3) == 3
-                && Math.abs(offhandSwapConfig.getDouble("fast-delay-ms", 80.0) - 80.0) < 0.000001
-                && Math.abs(offhandSwapConfig.getDouble("stable-max-spread-ms", 3.0) - 3.0) < 0.000001
-                && offhandSwapConfig.getLong("maximum-correlation-ms", 1500L) == 1500L;
-        if (legacyOffhandDefaults) {
-            offhandSwapConfig.set("fast-delay-ms", 150.0);
-            offhandSwapConfig.set("stable-max-spread-ms", 15.0);
-            offhandSwapConfig.set("required-pattern-samples", 2);
-            offhandSwapConfig.set("maximum-correlation-ms", 3000);
-            offhandSwapConfigChanged = true;
-        }
-        if (offhandSwapConfig.contains("packet-event-match-ms")) {
-            offhandSwapConfig.set("packet-event-match-ms", null);
-            offhandSwapConfigChanged = true;
-        }
-        if (offhandSwapConfigChanged) {
+        if (baritoneBConfigChanged) {
             saveConfig();
         }
-        if (offhandSwapConfig.getBoolean("enabled", true)) {
-            offhandSwapCheck = new OffhandSwapCheck(this, offhandSwapConfig, alertManager);
+        if (baritoneBConfig.getBoolean("enabled", true)) {
+            baritoneBCheck = new BaritoneBCheck(this, baritoneBConfig, alertManager);
         }
 
         ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
@@ -855,7 +841,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null
                 || aimACheck != null || aimBCheck != null || aimCCheck != null || aimAiCheck != null
                 || invHitCheck != null || clickPearlCheck != null
-                || baritoneMiningCheck != null || offhandSwapCheck != null) {
+                || baritoneMiningCheck != null || baritoneBCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
@@ -871,9 +857,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 packetCheckManager.registerCheck(baritoneMiningCheck);
                 getLogger().info("Baritone-A PacketEvents check enabled.");
             }
-            if (offhandSwapCheck != null) {
-                packetCheckManager.registerCheck(offhandSwapCheck);
-                getLogger().info("OffhandSwap PacketEvents check enabled.");
+            if (baritoneBCheck != null) {
+                packetCheckManager.registerCheck(baritoneBCheck);
+                getLogger().info("Baritone-B PacketEvents check enabled.");
             }
             if (fakeHitCheck != null) {
                 packetCheckManager.registerCheck(fakeHitCheck);
@@ -917,6 +903,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (baritoneMiningCheck != null) {
             getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
             getLogger().info("Baritone-A PacketEvents mining-pattern check enabled.");
+        }
+
+        if (baritoneBCheck != null) {
+            getServer().getPluginManager().registerEvents(baritoneBCheck, this);
+            getLogger().info("Baritone-B PacketEvents mining-pattern check enabled (alert-only).");
         }
 
         if (noSlowCheck != null) {
@@ -1523,8 +1514,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (baritoneMiningCheck != null) {
             baritoneMiningCheck.clear();
         }
-        if (offhandSwapCheck != null) {
-            offhandSwapCheck.clear();
+        if (baritoneBCheck != null) {
+            baritoneBCheck.clear();
         }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
@@ -1571,7 +1562,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         noFallCheck = null;
         noWebCheck = null;
         baritoneMiningCheck = null;
-        offhandSwapCheck = null;
+        baritoneBCheck = null;
         noSlowCheck = null;
         wallHitCheck = null;
         reachCheck = null;

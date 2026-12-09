@@ -229,22 +229,22 @@ checks:
     suspicion-cancel-duration-ms: 3000
     alert-cooldown-ms: 6000
 
-  offhand-swap:
+  baritone-b:
     enabled: true
-    check-name: "OffhandSwap"
+    check-name: "Baritone-B"
 
-    # Detect dedicated offhand-swap packets and inventory clicks that mutate
-    # player-inventory slot 45, including SWAP with button 40 and changed slots.
-    # Require two repeated post-damage/totem responses, not a single manual swap.
-    fast-delay-ms: 150.0
-    stable-max-spread-ms: 15.0
-    required-pattern-samples: 2
-    maximum-pattern-delay-ms: 500
-    maximum-correlation-ms: 3000
+    # Require eight completed horizontal targets with very regular block
+    # durations/start cadence and almost no camera rotation. Alert-only.
+    required-blocks: 8
+    maximum-start-interval-cv: 0.08
+    maximum-break-duration-cv: 0.15
+    maximum-camera-delta-degrees: 0.35
+    minimum-stable-camera-ratio: 0.875
+    maximum-target-step: 3
+    maximum-average-start-interval-ms: 1250
+    maximum-average-break-duration-ms: 1250
     evidence-window-ms: 20000
     alert-cooldown-ms: 6000
-    debug:
-      enabled: false
 
   no-slow:
     enabled: true
