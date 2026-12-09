@@ -1404,9 +1404,6 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (offhandSwapCheck != null) {
             offhandSwapCheck.clear();
         }
-        if (baritoneMiningCheck != null) {
-            baritoneMiningCheck.clear();
-        }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
         }
