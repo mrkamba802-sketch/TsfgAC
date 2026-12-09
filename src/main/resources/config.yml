@@ -210,27 +210,20 @@ checks:
     enabled: true
     check-name: "Baritone / AutoMine"
 
-    # PacketEvents START_DIGGING / FINISHED_DIGGING must be paired with a
-    # successful server BlockBreakEvent. ABORT, extra STARTs and tool changes
-    # discard the current sequence.
-    # Four confirmed breaks are enough to assess a repeated automated route.
+    # PacketEvents START/ABORT/STOP digging sequences are analysed directly.
+    # Four completed targets plus regular cadence and a repeated route pattern
+    # are required; aborts do not erase already completed packet evidence.
     required-blocks: 4
-    angle-tolerance-degrees: 3.0
-    minimum-quarter-turn-ratio: 0.90
-    maximum-start-interval-cv: 0.14
-    maximum-transition-delay-ms: 600
-    # Also recognise a repeated straight mining line (same block direction
-    # and nearly unchanged yaw) with consistent break timing.
+    maximum-start-interval-cv: 0.20
     minimum-straight-path-ratio: 0.67
-    maximum-straight-handoff-average-ms: 400
-    # Instant breaks are valid samples; the server's BlockBreakEvent is used
-    # as a fallback when a client packet pair is missing.
-    minimum-block-duration-ms: 0
-    maximum-block-duration-ms: 8000
+    minimum-stable-yaw-ratio: 0.67
+    minimum-quarter-turn-ratio: 0.67
     maximum-target-step: 4
+    maximum-transition-delay-ms: 650
+    maximum-average-cycle-ms: 1200
+    maximum-block-duration-ms: 10000
     evidence-window-ms: 20000
-    # A confirmed sequence cancels the triggering break and temporarily blocks
-    # further block breaking and placing.
+    # Cancel the confirming STOP packet and block further digging/placement.
     suspicion-cancel-duration-ms: 3000
     alert-cooldown-ms: 6000
 
@@ -244,7 +237,6 @@ checks:
     stable-max-spread-ms: 3.0
     required-pattern-samples: 3
     maximum-correlation-ms: 1500
-    packet-event-match-ms: 750
     evidence-window-ms: 20000
     alert-cooldown-ms: 6000
 
@@ -452,23 +444,24 @@ checks:
   aim-c:
     enabled: true
     check-name: "Aim-C"
-    # Short multi-packet corrections that repeatedly converge on an attacked target.
-    analysis-window-ms: 280
-    minimum-window-ms: 50
-    maximum-window-ms: 260
-    minimum-samples: 4
-    minimum-total-rotation: 5.0
-    maximum-total-rotation: 35.0
-    maximum-single-step: 12.0
-    minimum-start-error: 7.0
-    maximum-final-error: 1.25
-    minimum-improvement: 6.0
-    minimum-monotonic-ratio: 0.90
-    maximum-target-distance: 6.0
-    evidence-window-ms: 8000
+    # PacketEvents pattern analysis: periodic target-relative corrections,
+    # fast direction reversals, and constant-speed turns without a ramp-up.
+    analysis-window-ms: 450
+    minimum-window-ms: 90
+    maximum-window-ms: 480
+    minimum-samples: 8
+    minimum-total-rotation: 2.5
+    maximum-total-rotation: 75.0
+    minimum-start-error: 5.0
+    maximum-final-error: 8.0
+    minimum-improvement: 1.5
+    maximum-target-distance: 7.0
+    minimum-patterns-per-attack: 2
+    evidence-window-ms: 9000
     required-events: 3
     minimum-distinct-targets: 2
-    minimum-event-interval-ms: 300
+    minimum-pattern-evidence-hits: 4
+    minimum-event-interval-ms: 200
     debug:
       enabled: false
 

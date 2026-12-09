@@ -7,7 +7,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
+- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone`, `OffhandSwap`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position.
@@ -21,7 +21,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - FakeHit alerts include the decoy name, approximate client-side hitbox distance, spawn source, and age.
 - Aim-A includes GCD rotation-grid consistency and repeated target-centred SNAP analysis; GCD blocks the next melee hit after confirmation, while SNAP blocks the hit that confirms its repeated evidence.
 - Aim-B analyses recent camera turns at attack time and looks for repeated, unusually even angular speed and direction while converging on a living target; it cancels the hit that confirms the required evidence.
-- Aim-C analyses short multi-packet correction sequences and requires repeated, highly monotonic convergence onto the attacked target across multiple targets; it cancels only the hit that confirms the evidence.
+- Aim-C analyses PacketEvents yaw/pitch time series for repeated target-relative sinusoidal corrections, rapid direction reversals (jitter), and near-constant initial turn speed without a measurable ramp-up. Patterns are confirmed over repeated attack windows and targets; the confirming attack is cancelled.
 - InvHit cancels melee attack packets while a server-opened GUI is active. The player's own inventory is observable after its first window-0 click until its close packet.
 
 ## Dependencies
@@ -139,11 +139,11 @@ Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It 
 
 ## Baritone / AutoMine
 
-Baritone / AutoMine combines PacketEvents mining packets with the server's BlockDamageEvent and successful BlockBreakEvent. If a client START/FINISHED packet pair is missing or does not match, server-side block events still provide a fallback sample. The check evaluates four consecutive blocks by default, using mining cadence, target direction, yaw stability and repeated right-angle turns. Aborted targets no longer erase already confirmed block evidence. On a confirmed pattern, the current break is cancelled and further block damage, breaking and placement are blocked for three seconds by default. This is a behavioural heuristic rather than proof; very repetitive legitimate mining can resemble automation, so validate the thresholds on a staging server.
+Baritone / AutoMine is driven by incoming PacketEvents packets. It tracks player rotation and the `PLAYER_DIGGING` START, ABORT and STOP actions; it does not depend on Bukkit block-damage or block-break callbacks to build its evidence. Four completed targets are evaluated for regular packet cadence, repeated straight-line direction with stable yaw, or repeated right-angle turns. ABORT removes only the pending target and does not erase the completed sequence. On confirmation, the STOP packet that completes the pattern is cancelled, followed by a three-second lock on further digging and block-placement packets. Packet-only behavioural detection is still a heuristic: clients that alter their action pattern may differ, and normal repetitive mining can resemble automation.
 
 ## OffhandSwap
 
-OffhandSwap reads PacketEvents PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND and CLICK_WINDOW directly. It recognizes the inventory offhand hotkey encoding (SWAP with button 40), direct offhand-slot clicks and changed-slot maps, so the player does not need to hold the replacement item in their main hand. Bukkit hand-swap, inventory-click and drag events remain as fallback paths. It starts a timing sample after positive incoming damage or EntityResurrectEvent (totem pop), and checks any item type. By default, three correlated swaps must all be at or below 80 ms, or their delays must fit within a 3 ms spread. Once confirmed, the incoming offhand packet or Bukkit inventory action is cancelled; alerts are scheduled safely on the server thread.
+OffhandSwap is fully PacketEvents-based. Outgoing `UPDATE_HEALTH` and `ENTITY_STATUS` packets provide health-drop and totem-pop triggers; incoming `PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND` and `CLICK_WINDOW` packets identify offhand swaps. It recognizes inventory `SWAP` with button 40, direct slot 45 changes, and changed-slot maps used by inventory/HUD drag actions. The replacement item does not need to be held in the main hand, and no Bukkit inventory event is required. After three correlated responses, it flags either three delays at or below 80 ms or a repeatable delay spread within 3 ms, then cancels the packet that confirms the pattern.
 
 ## NoSlow
 

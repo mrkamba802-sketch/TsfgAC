@@ -7,10 +7,10 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Statistical analysis for uninterrupted, repeated block-mining cycles.
+ * Packet-only statistics for repeated mining routes.
  *
- * Detects both repeatable right-angle mining routes and highly regular
- * straight-line mining. A single turn or fast block break is never sufficient.
+ * The detector requires both a repeatable packet cadence and a spatial / yaw
+ * pattern. A fast break or a right-angle turn by itself is not evidence.
  */
 final class BaritoneMiningMath {
     private BaritoneMiningMath() {
@@ -19,46 +19,39 @@ final class BaritoneMiningMath {
     static Analysis analyze(
             List<Cycle> cycles,
             int requiredBlocks,
-            double angleToleranceDegrees,
-            double minimumQuarterTurnRatio,
             double maximumStartIntervalCv,
-            long maximumTransitionDelayNanos,
-            long minimumBlockDurationNanos,
-            long maximumBlockDurationNanos,
-            int maximumTargetStep,
             double minimumStraightPathRatio,
-            long maximumStraightHandoffNanos
+            double minimumStableYawRatio,
+            double minimumQuarterTurnRatio,
+            long maximumTransitionDelayNanos,
+            long maximumAverageCycleNanos,
+            int maximumTargetStep
     ) {
-        if (cycles == null || requiredBlocks < 3 || cycles.size() < requiredBlocks) {
+        if (cycles == null || requiredBlocks < 4 || cycles.size() < requiredBlocks) {
             return Analysis.insufficient();
         }
 
         List<Cycle> window = cycles.subList(cycles.size() - requiredBlocks, cycles.size());
+        Set<BlockKey> uniqueBlocks = new HashSet<>();
         List<Double> startIntervals = new ArrayList<>(requiredBlocks - 1);
-        Set<BlockKey> seenBlocks = new HashSet<>();
-        int quarterTurns = 0;
-        int stableYawTransitions = 0;
-        int straightContinuations = 0;
+        int straightTransitions = 0;
         int directionComparisons = 0;
+        int stableYawTransitions = 0;
+        int quarterTurns = 0;
+        long handoffSum = 0L;
+        long cycleIntervalSum = 0L;
         Direction previousDirection = null;
-        long transitionDelaySum = 0L;
 
         for (int i = 0; i < window.size(); i++) {
             Cycle current = window.get(i);
             if (current == null || current.worldId() == null
                     || !Float.isFinite(current.yaw())
                     || current.startedAtNanos() <= 0L
-                    || current.completedAtNanos() <= current.startedAtNanos()) {
+                    || current.completedAtNanos() < current.startedAtNanos()) {
                 return Analysis.invalid(requiredBlocks - 1);
             }
 
-            long blockDuration = current.completedAtNanos() - current.startedAtNanos();
-            if (blockDuration < minimumBlockDurationNanos
-                    || blockDuration > maximumBlockDurationNanos) {
-                return Analysis.invalid(requiredBlocks - 1);
-            }
-
-            if (!seenBlocks.add(new BlockKey(
+            if (!uniqueBlocks.add(new BlockKey(
                     current.worldId(), current.x(), current.y(), current.z()))) {
                 return Analysis.invalid(requiredBlocks - 1);
             }
@@ -72,11 +65,22 @@ final class BaritoneMiningMath {
                 return Analysis.invalid(requiredBlocks - 1);
             }
 
+            long startInterval = current.startedAtNanos() - previous.startedAtNanos();
+            long handoff = current.startedAtNanos() - previous.completedAtNanos();
+            if (startInterval <= 0L || handoff < 0L
+                    || handoff > maximumTransitionDelayNanos
+                    || startInterval > maximumAverageCycleNanos) {
+                return Analysis.invalid(requiredBlocks - 1);
+            }
+            startIntervals.add((double) startInterval);
+            cycleIntervalSum += startInterval;
+            handoffSum += handoff;
+
             int dx = current.x() - previous.x();
             int dy = current.y() - previous.y();
             int dz = current.z() - previous.z();
-            int blockStep = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
-            if (blockStep < 1 || blockStep > maximumTargetStep) {
+            int step = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+            if (step < 1 || step > maximumTargetStep) {
                 return Analysis.invalid(requiredBlocks - 1);
             }
 
@@ -84,50 +88,40 @@ final class BaritoneMiningMath {
             if (previousDirection != null) {
                 directionComparisons++;
                 if (previousDirection.equals(direction)) {
-                    straightContinuations++;
+                    straightTransitions++;
                 }
             }
             previousDirection = direction;
 
-            long handoffDelay = current.startedAtNanos() - previous.completedAtNanos();
-            long startInterval = current.startedAtNanos() - previous.startedAtNanos();
-            if (handoffDelay < 0L || handoffDelay > maximumTransitionDelayNanos
-                    || startInterval <= 0L) {
-                return Analysis.invalid(requiredBlocks - 1);
-            }
-
-            transitionDelaySum += handoffDelay;
-            startIntervals.add((double) startInterval);
-
             double yawDelta = Math.abs(wrapDegrees(current.yaw() - previous.yaw()));
-            if (Math.abs(yawDelta - 90.0) <= angleToleranceDegrees) {
-                quarterTurns++;
-            }
-            if (yawDelta <= angleToleranceDegrees) {
+            if (yawDelta <= 4.0) {
                 stableYawTransitions++;
+            }
+            if (Math.abs(yawDelta - 90.0) <= 8.0) {
+                quarterTurns++;
             }
         }
 
         int transitions = requiredBlocks - 1;
-        double quarterTurnRatio = (double) quarterTurns / transitions;
-        double straightPathRatio = directionComparisons == 0
-                ? 0.0 : (double) straightContinuations / directionComparisons;
+        double straightRatio = directionComparisons == 0
+                ? 0.0 : (double) straightTransitions / directionComparisons;
         double stableYawRatio = (double) stableYawTransitions / transitions;
-        double intervalCv = coefficientOfVariation(startIntervals);
-        double averageHandoffNanos = transitionDelaySum / (double) transitions;
-        double averageHandoffMillis = averageHandoffNanos / 1_000_000.0;
+        double quarterTurnRatio = (double) quarterTurns / transitions;
+        double timingCv = coefficientOfVariation(startIntervals);
+        double averageCycleMillis = cycleIntervalSum / (double) transitions / 1_000_000.0;
+        double averageHandoffMillis = handoffSum / (double) transitions / 1_000_000.0;
 
-        boolean regularTiming = intervalCv <= maximumStartIntervalCv;
-        boolean repeatedTurnPattern = quarterTurnRatio >= minimumQuarterTurnRatio;
-        boolean straightMiningPattern = straightPathRatio >= minimumStraightPathRatio
-                && stableYawRatio >= minimumStraightPathRatio
-                && averageHandoffNanos <= maximumStraightHandoffNanos;
+        boolean regularCadence = timingCv <= maximumStartIntervalCv;
+        boolean fastEnough = averageCycleMillis * 1_000_000.0 <= maximumAverageCycleNanos;
+        boolean straightRoute = straightRatio >= minimumStraightPathRatio
+                && stableYawRatio >= minimumStableYawRatio;
+        boolean repeatedTurnRoute = quarterTurnRatio >= minimumQuarterTurnRatio;
 
-        boolean suspicious = regularTiming
-                && (repeatedTurnPattern || straightMiningPattern);
-        return new Analysis(suspicious, quarterTurns, transitions,
-                quarterTurnRatio, straightPathRatio, stableYawRatio,
-                intervalCv, averageHandoffMillis);
+        boolean suspicious = regularCadence && fastEnough
+                && (straightRoute || repeatedTurnRoute);
+
+        return new Analysis(suspicious, transitions, straightRatio, stableYawRatio,
+                quarterTurnRatio, timingCv, averageCycleMillis, averageHandoffMillis);
     }
 
     static double wrapDegrees(double angle) {
@@ -142,7 +136,7 @@ final class BaritoneMiningMath {
 
     private static double coefficientOfVariation(List<Double> values) {
         if (values == null || values.size() < 2) {
-            return 0.0;
+            return Double.POSITIVE_INFINITY;
         }
         double mean = 0.0;
         for (double value : values) {
@@ -155,11 +149,11 @@ final class BaritoneMiningMath {
 
         double squaredDeviation = 0.0;
         for (double value : values) {
-            double delta = value - mean;
-            squaredDeviation += delta * delta;
+            double difference = value - mean;
+            squaredDeviation += difference * difference;
         }
-        double result = Math.sqrt(squaredDeviation / values.size()) / mean;
-        return Double.isFinite(result) ? result : Double.POSITIVE_INFINITY;
+        double cv = Math.sqrt(squaredDeviation / values.size()) / mean;
+        return Double.isFinite(cv) ? cv : Double.POSITIVE_INFINITY;
     }
 
     record Cycle(
@@ -175,22 +169,24 @@ final class BaritoneMiningMath {
 
     record Analysis(
             boolean suspicious,
-            int quarterTurns,
             int transitions,
-            double quarterTurnRatio,
             double straightPathRatio,
             double stableYawRatio,
+            double quarterTurnRatio,
             double startIntervalCv,
+            double averageCycleMillis,
             double averageHandoffMillis
     ) {
         private static Analysis insufficient() {
-            return new Analysis(false, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            return new Analysis(false, 0, 0.0, 0.0, 0.0,
+                    Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY);
         }
 
         private static Analysis invalid(int transitions) {
-            return new Analysis(false, 0, Math.max(0, transitions),
-                    0.0, 0.0, 0.0,
-                    Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
+            return new Analysis(false, transitions, 0.0, 0.0, 0.0,
+                    Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY);
         }
     }
 

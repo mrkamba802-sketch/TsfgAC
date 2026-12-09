@@ -210,15 +210,17 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         Object[][] baritoneDefaults = {
             {"enabled", true},
             {"check-name", "Baritone / AutoMine"},
-            {"required-blocks", 7},
-            {"angle-tolerance-degrees", 3.0},
-            {"minimum-quarter-turn-ratio", 0.90},
-            {"maximum-start-interval-cv", 0.08},
+            {"required-blocks", 4},
+            {"maximum-start-interval-cv", 0.20},
+            {"minimum-straight-path-ratio", 0.67},
+            {"minimum-stable-yaw-ratio", 0.67},
+            {"minimum-quarter-turn-ratio", 0.67},
             {"maximum-target-step", 4},
-            {"maximum-transition-delay-ms", 180},
-            {"minimum-block-duration-ms", 35},
-            {"maximum-block-duration-ms", 8000},
+            {"maximum-transition-delay-ms", 650},
+            {"maximum-average-cycle-ms", 1200},
+            {"maximum-block-duration-ms", 10000},
             {"evidence-window-ms", 20000},
+            {"suspicion-cancel-duration-ms", 3000},
             {"alert-cooldown-ms", 6000}
         };
         for (Object[] setting : baritoneDefaults) {
@@ -227,6 +229,44 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 baritoneConfig.set(key, setting[1]);
                 baritoneConfigChanged = true;
             }
+        }
+        // Migrate old detector defaults that were too restrictive or depended
+        // on Bukkit block events. Keep administrator overrides intact.
+        if (baritoneConfig.getInt("required-blocks", 4) == 7) {
+            baritoneConfig.set("required-blocks", 4);
+            baritoneConfigChanged = true;
+        }
+        double oldBaritoneCv = baritoneConfig.getDouble("maximum-start-interval-cv", 0.20);
+        if (Math.abs(oldBaritoneCv - 0.08) < 0.000001
+                || Math.abs(oldBaritoneCv - 0.14) < 0.000001) {
+            baritoneConfig.set("maximum-start-interval-cv", 0.20);
+            baritoneConfigChanged = true;
+        }
+        double oldQuarterTurnRatio = baritoneConfig.getDouble("minimum-quarter-turn-ratio", 0.67);
+        if (Math.abs(oldQuarterTurnRatio - 0.90) < 0.000001) {
+            baritoneConfig.set("minimum-quarter-turn-ratio", 0.67);
+            baritoneConfigChanged = true;
+        }
+        long oldTransitionDelay = baritoneConfig.getLong("maximum-transition-delay-ms", 650L);
+        if (oldTransitionDelay == 180L || oldTransitionDelay == 600L) {
+            baritoneConfig.set("maximum-transition-delay-ms", 650);
+            baritoneConfigChanged = true;
+        }
+        if (baritoneConfig.getLong("maximum-block-duration-ms", 10000L) == 8000L) {
+            baritoneConfig.set("maximum-block-duration-ms", 10000);
+            baritoneConfigChanged = true;
+        }
+        if (Math.abs(baritoneConfig.getDouble("minimum-straight-path-ratio", 0.67) - 0.80) < 0.000001) {
+            baritoneConfig.set("minimum-straight-path-ratio", 0.67);
+            baritoneConfigChanged = true;
+        }
+        if (baritoneConfig.getLong("maximum-straight-handoff-average-ms", -1L) >= 0L
+                || baritoneConfig.contains("angle-tolerance-degrees")
+                || baritoneConfig.contains("minimum-block-duration-ms")) {
+            baritoneConfig.set("maximum-straight-handoff-average-ms", null);
+            baritoneConfig.set("angle-tolerance-degrees", null);
+            baritoneConfig.set("minimum-block-duration-ms", null);
+            baritoneConfigChanged = true;
         }
         if (baritoneConfigChanged) {
             saveConfig();
@@ -248,7 +288,6 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"stable-max-spread-ms", 3.0},
             {"required-pattern-samples", 3},
             {"maximum-correlation-ms", 1500},
-            {"packet-event-match-ms", 750},
             {"evidence-window-ms", 20000},
             {"alert-cooldown-ms", 6000}
         };
@@ -258,6 +297,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 offhandSwapConfig.set(key, setting[1]);
                 offhandSwapConfigChanged = true;
             }
+        }
+        if (offhandSwapConfig.contains("packet-event-match-ms")) {
+            offhandSwapConfig.set("packet-event-match-ms", null);
+            offhandSwapConfigChanged = true;
         }
         if (offhandSwapConfigChanged) {
             saveConfig();
@@ -615,14 +658,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             aimCConfig.set("check-name", "Aim-C");
         }
         Object[][] aimCDefaults = {
-            {"analysis-window-ms", 280}, {"minimum-window-ms", 50},
-            {"maximum-window-ms", 260}, {"minimum-samples", 4},
-            {"minimum-total-rotation", 5.0}, {"maximum-total-rotation", 35.0},
-            {"maximum-single-step", 12.0}, {"minimum-start-error", 7.0},
-            {"maximum-final-error", 1.25}, {"minimum-improvement", 6.0},
-            {"minimum-monotonic-ratio", 0.90}, {"maximum-target-distance", 6.0},
-            {"evidence-window-ms", 8000}, {"required-events", 3},
-            {"minimum-distinct-targets", 2}, {"minimum-event-interval-ms", 300},
+            {"analysis-window-ms", 450}, {"minimum-window-ms", 90},
+            {"maximum-window-ms", 480}, {"minimum-samples", 8},
+            {"minimum-total-rotation", 2.5}, {"maximum-total-rotation", 75.0},
+            {"minimum-start-error", 5.0}, {"maximum-final-error", 8.0},
+            {"minimum-improvement", 1.5}, {"maximum-target-distance", 7.0},
+            {"minimum-patterns-per-attack", 2}, {"evidence-window-ms", 9000},
+            {"required-events", 3}, {"minimum-distinct-targets", 2},
+            {"minimum-pattern-evidence-hits", 4}, {"minimum-event-interval-ms", 200},
             {"debug.enabled", false}
         };
         for (Object[] setting : aimCDefaults) {
@@ -631,6 +674,61 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 aimCConfig.set(key, setting[1]);
                 aimCConfigChanged = true;
             }
+        }
+        // Migrate the previous convergence-only defaults to pattern analysis.
+        if (aimCConfig.getInt("analysis-window-ms", 450) == 280) {
+            aimCConfig.set("analysis-window-ms", 450);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.getInt("minimum-window-ms", 90) == 50) {
+            aimCConfig.set("minimum-window-ms", 90);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.getInt("maximum-window-ms", 480) == 260) {
+            aimCConfig.set("maximum-window-ms", 480);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.getInt("minimum-samples", 8) == 4) {
+            aimCConfig.set("minimum-samples", 8);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("minimum-total-rotation", 2.5) - 5.0) < 0.000001) {
+            aimCConfig.set("minimum-total-rotation", 2.5);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("maximum-total-rotation", 75.0) - 35.0) < 0.000001) {
+            aimCConfig.set("maximum-total-rotation", 75.0);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("minimum-start-error", 5.0) - 7.0) < 0.000001) {
+            aimCConfig.set("minimum-start-error", 5.0);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("maximum-final-error", 8.0) - 1.25) < 0.000001) {
+            aimCConfig.set("maximum-final-error", 8.0);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("minimum-improvement", 1.5) - 6.0) < 0.000001) {
+            aimCConfig.set("minimum-improvement", 1.5);
+            aimCConfigChanged = true;
+        }
+        if (Math.abs(aimCConfig.getDouble("maximum-target-distance", 7.0) - 6.0) < 0.000001) {
+            aimCConfig.set("maximum-target-distance", 7.0);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.getInt("evidence-window-ms", 9000) == 8000) {
+            aimCConfig.set("evidence-window-ms", 9000);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.getInt("minimum-event-interval-ms", 200) == 300) {
+            aimCConfig.set("minimum-event-interval-ms", 200);
+            aimCConfigChanged = true;
+        }
+        if (aimCConfig.contains("maximum-single-step")
+                || aimCConfig.contains("minimum-monotonic-ratio")) {
+            aimCConfig.set("maximum-single-step", null);
+            aimCConfig.set("minimum-monotonic-ratio", null);
+            aimCConfigChanged = true;
         }
         if (aimCConfigChanged) {
             saveConfig();
@@ -789,12 +887,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (baritoneMiningCheck != null) {
             getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
-            getLogger().info("Baritone / AutoMine enabled (rapid mining detection with block break/place cancellation).");
-        }
-
-        if (offhandSwapCheck != null) {
-            getServer().getPluginManager().registerEvents(offhandSwapCheck, this);
-            getLogger().info("OffhandSwap timing check enabled (alert-only).");
+            getLogger().info("Baritone / AutoMine PacketEvents mining-pattern check enabled.");
         }
 
         if (noSlowCheck != null) {

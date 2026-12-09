@@ -2,12 +2,12 @@ package dev.cwguard.checks.offhandswap;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 /**
- * Correlates a recent damage/totem trigger with a confirmed offhand swap.
- * A single quick manual swap never raises a violation: three responses must
- * either all be fast or form a tightly repeatable millisecond pattern.
+ * Correlates client-bound damage/totem packets with client-originated
+ * offhand-swap packets. A single manual swap is never sufficient evidence.
  */
 final class OffhandSwapTimingTracker {
     private final int requiredSamples;
@@ -15,9 +15,8 @@ final class OffhandSwapTimingTracker {
     private final double maximumStableSpreadMillis;
     private final long maximumCorrelationNanos;
     private final long evidenceWindowNanos;
+    private final ArrayDeque<Trigger> triggers = new ArrayDeque<>();
     private final ArrayDeque<SwapSample> samples = new ArrayDeque<>();
-
-    private Trigger pendingTrigger;
 
     OffhandSwapTimingTracker(
             int requiredSamples,
@@ -30,7 +29,8 @@ final class OffhandSwapTimingTracker {
         this.fastDelayMillis = Math.max(1.0, fastDelayMillis);
         this.maximumStableSpreadMillis = Math.max(0.1, maximumStableSpreadMillis);
         this.maximumCorrelationNanos = Math.max(1L, maximumCorrelationNanos);
-        this.evidenceWindowNanos = Math.max(maximumCorrelationNanos, evidenceWindowNanos);
+        this.evidenceWindowNanos = Math.max(
+                this.maximumCorrelationNanos, evidenceWindowNanos);
     }
 
     void markTrigger(long timestampNanos, String reason) {
@@ -38,42 +38,51 @@ final class OffhandSwapTimingTracker {
             return;
         }
 
-        // A totem-pop event is more precise than the damage event that caused it.
-        // Do not let a same-tick damage callback replace that totem timestamp.
-        if (pendingTrigger != null
-                && "TOTEM_POP".equals(pendingTrigger.reason())
+        // UPDATE_HEALTH can follow the entity-status totem-pop packet. Keep the
+        // more accurate totem timestamp rather than counting both as triggers.
+        Trigger latest = triggers.peekLast();
+        if (latest != null
+                && "TOTEM_POP".equals(latest.reason())
                 && "HEALTH_DROP".equals(reason)
-                && timestampNanos - pendingTrigger.timestampNanos() >= 0L
-                && timestampNanos - pendingTrigger.timestampNanos() <= 250_000_000L) {
+                && timestampNanos >= latest.timestampNanos()
+                && timestampNanos - latest.timestampNanos() <= 250_000_000L) {
             return;
         }
 
-        pendingTrigger = new Trigger(timestampNanos,
-                reason == null ? "DAMAGE" : reason);
+        triggers.addLast(new Trigger(timestampNanos,
+                reason == null || reason.isBlank() ? "UNKNOWN" : reason));
+        while (triggers.size() > 8) {
+            triggers.removeFirst();
+        }
     }
 
-    Outcome recordSwap(long packetTimestampNanos, String itemType, String source) {
-        if (pendingTrigger == null) {
+    Outcome recordSwap(long timestampNanos, String source) {
+        if (timestampNanos <= 0L) {
+            return Outcome.notCorrelated();
+        }
+        prune(timestampNanos);
+
+        Trigger trigger = null;
+        Iterator<Trigger> iterator = triggers.descendingIterator();
+        while (iterator.hasNext()) {
+            Trigger candidate = iterator.next();
+            long age = timestampNanos - candidate.timestampNanos();
+            if (age >= 0L && age <= maximumCorrelationNanos) {
+                trigger = candidate;
+                iterator.remove();
+                break;
+            }
+        }
+        if (trigger == null) {
             return Outcome.notCorrelated();
         }
 
-        Trigger trigger = pendingTrigger;
-        pendingTrigger = null;
-        long delayNanos = packetTimestampNanos - trigger.timestampNanos();
-        if (delayNanos < 0L || delayNanos > maximumCorrelationNanos) {
-            return Outcome.notCorrelated();
-        }
-
-        prune(packetTimestampNanos);
-        double delayMillis = delayNanos / 1_000_000.0;
+        double delayMillis = (timestampNanos - trigger.timestampNanos()) / 1_000_000.0;
         samples.addLast(new SwapSample(
-                packetTimestampNanos,
-                delayMillis,
-                normalizeItem(itemType),
-                source == null ? "UNKNOWN" : source,
+                timestampNanos, delayMillis,
+                source == null || source.isBlank() ? "UNKNOWN" : source,
                 trigger.reason()
         ));
-
         while (samples.size() > requiredSamples) {
             samples.removeFirst();
         }
@@ -89,9 +98,7 @@ final class OffhandSwapTimingTracker {
         for (SwapSample sample : samples) {
             minimum = Math.min(minimum, sample.delayMillis());
             maximum = Math.max(maximum, sample.delayMillis());
-            if (sample.delayMillis() > fastDelayMillis) {
-                allFast = false;
-            }
+            allFast &= sample.delayMillis() <= fastDelayMillis;
         }
 
         boolean stable = maximum - minimum <= maximumStableSpreadMillis;
@@ -101,7 +108,7 @@ final class OffhandSwapTimingTracker {
     }
 
     void clear() {
-        pendingTrigger = null;
+        triggers.clear();
         samples.clear();
     }
 
@@ -110,6 +117,10 @@ final class OffhandSwapTimingTracker {
     }
 
     private void prune(long nowNanos) {
+        while (!triggers.isEmpty()
+                && nowNanos - triggers.peekFirst().timestampNanos() > maximumCorrelationNanos) {
+            triggers.removeFirst();
+        }
         while (!samples.isEmpty()
                 && nowNanos - samples.peekFirst().timestampNanos() > evidenceWindowNanos) {
             samples.removeFirst();
@@ -120,13 +131,9 @@ final class OffhandSwapTimingTracker {
         List<String> result = new ArrayList<>(samples.size());
         for (SwapSample sample : samples) {
             result.add(String.format(java.util.Locale.ROOT, "%.1fms:%s",
-                    sample.delayMillis(), sample.itemType()));
+                    sample.delayMillis(), sample.source()));
         }
         return List.copyOf(result);
-    }
-
-    private static String normalizeItem(String itemType) {
-        return itemType == null || itemType.isBlank() ? "UNKNOWN" : itemType;
     }
 
     record Outcome(
@@ -148,7 +155,6 @@ final class OffhandSwapTimingTracker {
     private record SwapSample(
             long timestampNanos,
             double delayMillis,
-            String itemType,
             String source,
             String triggerReason
     ) {

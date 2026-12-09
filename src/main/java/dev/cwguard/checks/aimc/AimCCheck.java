@@ -29,32 +29,36 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * PacketEvents-backed short-window aim-correction check.
- * Packet samples are copied on the packet thread; target lookups occur on the
- * Bukkit thread during Paper's pre-attack event.
+ * Aim-C is a PacketEvents rotation-pattern check.
+ *
+ * It searches short target-relative yaw/pitch time series for repeated
+ * sinusoidal corrections, rapid direction reversals (jitter), and movement
+ * that begins at almost full speed rather than accelerating into the turn.
+ * Target resolution and attack cancellation occur on Paper's pre-attack event.
  */
 public final class AimCCheck implements PacketCheck, Listener {
-    private static final int MAX_ROTATION_SAMPLES = 32;
+    private static final int MAX_ROTATION_SAMPLES = 48;
     private static final long MAX_PENDING_ATTACK_AGE_NANOS = 1_000_000_000L;
 
     private final JavaPlugin plugin;
     private final AlertManager alerts;
     private final String checkName;
+
     private final long analysisWindowNanos;
     private final long minimumWindowNanos;
     private final long maximumWindowNanos;
     private final int minimumSamples;
     private final double minimumTotalRotation;
     private final double maximumTotalRotation;
-    private final double maximumSingleStep;
     private final double minimumStartError;
     private final double maximumFinalError;
     private final double minimumImprovement;
-    private final double minimumMonotonicRatio;
     private final double maximumTargetDistanceSquared;
-    private final long evidenceWindowNanos;
+    private final int minimumPatternsPerAttack;
     private final int requiredEvents;
     private final int minimumDistinctTargets;
+    private final int minimumPatternEvidenceHits;
+    private final long evidenceWindowNanos;
     private final long minimumEventIntervalNanos;
     private final boolean debug;
 
@@ -64,24 +68,40 @@ public final class AimCCheck implements PacketCheck, Listener {
         this.plugin = plugin;
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "Aim-C");
-        this.analysisWindowNanos = millisToNanos(clamp(integer(config, "analysis-window-ms", 280), 120, 600));
-        this.minimumWindowNanos = millisToNanos(clamp(integer(config, "minimum-window-ms", 50), 20, 250));
-        this.maximumWindowNanos = millisToNanos(clamp(integer(config, "maximum-window-ms", 260), 80, 550));
-        this.minimumSamples = clamp(integer(config, "minimum-samples", 4), 3, 16);
-        this.minimumTotalRotation = clamp(decimal(config, "minimum-total-rotation", 5.0), 1.0, 25.0);
-        this.maximumTotalRotation = clamp(decimal(config, "maximum-total-rotation", 35.0), 8.0, 90.0);
-        this.maximumSingleStep = clamp(decimal(config, "maximum-single-step", 12.0), 2.0, 30.0);
-        this.minimumStartError = clamp(decimal(config, "minimum-start-error", 7.0), 2.0, 45.0);
-        this.maximumFinalError = clamp(decimal(config, "maximum-final-error", 1.25), 0.2, 6.0);
-        this.minimumImprovement = clamp(decimal(config, "minimum-improvement", 6.0), 1.0, 40.0);
-        this.minimumMonotonicRatio = clamp(decimal(config, "minimum-monotonic-ratio", 0.90), 0.55, 1.0);
-        double maximumTargetDistance = clamp(decimal(config, "maximum-target-distance", 6.0), 2.0, 12.0);
+
+        this.analysisWindowNanos = millisToNanos(
+                clamp(integer(config, "analysis-window-ms", 450), 180, 900));
+        this.minimumWindowNanos = millisToNanos(
+                clamp(integer(config, "minimum-window-ms", 90), 40, 350));
+        this.maximumWindowNanos = millisToNanos(
+                clamp(integer(config, "maximum-window-ms", 480), 150, 850));
+        this.minimumSamples = clamp(integer(config, "minimum-samples", 8), 5, 24);
+        this.minimumTotalRotation = clamp(
+                decimal(config, "minimum-total-rotation", 2.5), 1.0, 30.0);
+        this.maximumTotalRotation = clamp(
+                decimal(config, "maximum-total-rotation", 75.0), 15.0, 140.0);
+        this.minimumStartError = clamp(
+                decimal(config, "minimum-start-error", 5.0), 2.0, 45.0);
+        this.maximumFinalError = clamp(
+                decimal(config, "maximum-final-error", 8.0), 1.0, 25.0);
+        this.minimumImprovement = clamp(
+                decimal(config, "minimum-improvement", 1.5), 0.5, 30.0);
+        double maximumTargetDistance = clamp(
+                decimal(config, "maximum-target-distance", 7.0), 2.0, 16.0);
         this.maximumTargetDistanceSquared = maximumTargetDistance * maximumTargetDistance;
-        this.evidenceWindowNanos = millisToNanos(clamp(integer(config, "evidence-window-ms", 8000), 2000, 30_000));
+
+        this.minimumPatternsPerAttack = clamp(
+                integer(config, "minimum-patterns-per-attack", 2), 1, 3);
+        this.evidenceWindowNanos = millisToNanos(
+                clamp(integer(config, "evidence-window-ms", 9000), 2000, 30_000));
         this.requiredEvents = clamp(integer(config, "required-events", 3), 2, 10);
-        this.minimumDistinctTargets = clamp(integer(config, "minimum-distinct-targets", 2), 1, 8);
+        this.minimumDistinctTargets = clamp(
+                integer(config, "minimum-distinct-targets", 2), 1, 8);
+        this.minimumPatternEvidenceHits = clamp(
+                integer(config, "minimum-pattern-evidence-hits", 4), 2, 12);
         this.minimumEventIntervalNanos = millisToNanos(
-                clamp(integer(config, "minimum-event-interval-ms", 300), 100, 3000));
+                clamp(integer(config, "minimum-event-interval-ms", 200), 80, 3000));
+
         ConfigurationSection debugSection = config.getConfigurationSection("debug");
         this.debug = debugSection != null && debugSection.getBoolean("enabled", false);
     }
@@ -92,14 +112,18 @@ public final class AimCCheck implements PacketCheck, Listener {
             handleRotationPacket(event);
             return;
         }
+
         if (event.getPacketType() != PacketType.Play.Client.INTERACT_ENTITY) {
             return;
         }
 
-        WrapperPlayClientInteractEntity packet = new WrapperPlayClientInteractEntity(event);
-        if (packet.getAction() != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
+        WrapperPlayClientInteractEntity packet =
+                new WrapperPlayClientInteractEntity(event);
+        if (packet.getAction()
+                != WrapperPlayClientInteractEntity.InteractAction.ATTACK) {
             return;
         }
+
         UUID playerId = event.getUser().getUUID();
         if (playerId == null) {
             return;
@@ -109,33 +133,39 @@ public final class AimCCheck implements PacketCheck, Listener {
         if (state == null) {
             return;
         }
+
         long now = System.nanoTime();
         synchronized (state) {
             pruneRotationSamples(state, now);
             if (state.samples.size() < minimumSamples || state.samples.isEmpty()
                     || now < state.samples.peekLast().timestampNanos()
-                    || now - state.samples.peekLast().timestampNanos() > 120_000_000L) {
+                    || now - state.samples.peekLast().timestampNanos() > 180_000_000L) {
                 return;
             }
-            state.pendingAttacks.addLast(new PendingAttack(packet.getEntityId(),
-                    new ArrayList<>(state.samples), now));
-            while (state.pendingAttacks.size() > 6) {
+
+            state.pendingAttacks.addLast(new PendingAttack(
+                    packet.getEntityId(), new ArrayList<>(state.samples), now));
+            while (state.pendingAttacks.size() > 8) {
                 state.pendingAttacks.removeFirst();
             }
         }
     }
 
     private void handleRotationPacket(PacketReceiveEvent event) {
-        WrapperPlayClientPlayerFlying packet = new WrapperPlayClientPlayerFlying(event);
+        WrapperPlayClientPlayerFlying packet =
+                new WrapperPlayClientPlayerFlying(event);
         if (!packet.hasRotationChanged()) {
             return;
         }
-        com.github.retrooper.packetevents.protocol.world.Location location = packet.getLocation();
+
+        com.github.retrooper.packetevents.protocol.world.Location location =
+                packet.getLocation();
         if (location == null || !Float.isFinite(location.getYaw())
                 || !Float.isFinite(location.getPitch())
                 || location.getPitch() < -90.0f || location.getPitch() > 90.0f) {
             return;
         }
+
         UUID playerId = event.getUser().getUUID();
         if (playerId == null) {
             return;
@@ -145,6 +175,7 @@ public final class AimCCheck implements PacketCheck, Listener {
         float pitch = location.getPitch();
         long now = System.nanoTime();
         AimState state = states.computeIfAbsent(playerId, ignored -> new AimState());
+
         synchronized (state) {
             if (!state.hasRotation) {
                 state.hasRotation = true;
@@ -153,12 +184,14 @@ public final class AimCCheck implements PacketCheck, Listener {
                 state.samples.addLast(new AimCMath.RotationSample(yaw, pitch, now));
                 return;
             }
+
             double yawDelta = AimCMath.wrapDegrees(yaw - state.lastYaw);
             double pitchDelta = pitch - state.lastPitch;
-            if (Math.hypot(yawDelta, pitchDelta) >= 0.001) {
+            if (Math.hypot(yawDelta, pitchDelta) >= 0.015) {
                 state.samples.addLast(new AimCMath.RotationSample(yaw, pitch, now));
                 pruneRotationSamples(state, now);
             }
+
             state.lastYaw = yaw;
             state.lastPitch = pitch;
         }
@@ -169,10 +202,12 @@ public final class AimCCheck implements PacketCheck, Listener {
         if (!event.willAttack() || !(event.getAttacked() instanceof LivingEntity target)) {
             return;
         }
+
         Player player = event.getPlayer();
         if (target.getUniqueId().equals(player.getUniqueId())) {
             return;
         }
+
         AimState state = states.get(player.getUniqueId());
         if (state == null) {
             return;
@@ -196,16 +231,23 @@ public final class AimCCheck implements PacketCheck, Listener {
                 }
             }
         }
-        if (pending != null && evaluateAttack(player, target, state,
-                pending.samples(), pending.attackNanos())) {
+
+        if (pending != null && evaluateAttack(
+                player, target, state, pending.samples(), pending.attackNanos())) {
             event.setCancelled(true);
         }
     }
 
-    private boolean evaluateAttack(Player player, LivingEntity target, AimState state,
-                                   List<AimCMath.RotationSample> samples, long attackNanos) {
+    private boolean evaluateAttack(
+            Player player,
+            LivingEntity target,
+            AimState state,
+            List<AimCMath.RotationSample> samples,
+            long attackNanos
+    ) {
         UUID playerId = player.getUniqueId();
-        if (states.get(playerId) != state || samples.size() < minimumSamples
+        if (states.get(playerId) != state
+                || samples.size() < minimumSamples
                 || !player.getWorld().equals(target.getWorld())) {
             return false;
         }
@@ -230,40 +272,59 @@ public final class AimCCheck implements PacketCheck, Listener {
                 || metrics.durationNanos() > maximumWindowNanos
                 || metrics.totalRotation() < minimumTotalRotation
                 || metrics.totalRotation() > maximumTotalRotation
-                || metrics.maximumStep() > maximumSingleStep
                 || metrics.startError() < minimumStartError
                 || metrics.finalError() > maximumFinalError
-                || metrics.improvement() < minimumImprovement
-                || metrics.monotonicRatio() < minimumMonotonicRatio) {
+                || metrics.improvement() < minimumImprovement) {
+            return false;
+        }
+
+        boolean enoughPatterns = metrics.patternCount() >= minimumPatternsPerAttack;
+        boolean strongSinglePattern = metrics.strongSinusoidal()
+                || metrics.strongJitter()
+                || metrics.strongNoAcceleration();
+        if (!enoughPatterns && !strongSinglePattern) {
             return false;
         }
 
         int eventCount;
         int distinctTargets;
+        int patternEvidenceHits;
         boolean confirmed = false;
+
         synchronized (state) {
             if (states.get(playerId) != state) {
                 return false;
             }
+
             while (!state.events.isEmpty()
-                    && attackNanos - state.events.peekFirst().timestampNanos() > evidenceWindowNanos) {
+                    && attackNanos - state.events.peekFirst().timestampNanos()
+                    > evidenceWindowNanos) {
                 state.events.removeFirst();
             }
+
             if (state.lastEvidenceNanos == 0L
                     || attackNanos - state.lastEvidenceNanos >= minimumEventIntervalNanos) {
-                state.events.addLast(new AimEvent(attackNanos, target.getEntityId()));
+                state.events.addLast(new AimEvent(
+                        attackNanos, target.getEntityId(), metrics.patternMask()));
                 state.lastEvidenceNanos = attackNanos;
             }
-            while (state.events.size() > 16) {
+
+            while (state.events.size() > 24) {
                 state.events.removeFirst();
             }
+
             eventCount = state.events.size();
             Set<Integer> targets = new HashSet<>();
+            patternEvidenceHits = 0;
             for (AimEvent evidence : state.events) {
                 targets.add(evidence.targetEntityId());
+                patternEvidenceHits += Integer.bitCount(evidence.patternMask());
             }
             distinctTargets = targets.size();
-            if (eventCount >= requiredEvents && distinctTargets >= minimumDistinctTargets) {
+
+            if (eventCount >= requiredEvents
+                    && distinctTargets >= minimumDistinctTargets
+                    && patternEvidenceHits >= minimumPatternEvidenceHits) {
                 state.events.clear();
                 state.lastEvidenceNanos = 0L;
                 confirmed = true;
@@ -273,24 +334,32 @@ public final class AimCCheck implements PacketCheck, Listener {
         if (debug) {
             plugin.getLogger().info("[CWguard debug] " + player.getName()
                     + " check=" + checkName
-                    + " samples=" + metrics.sampleCount()
-                    + " duration-ms=" + round(metrics.durationNanos() / 1_000_000.0)
-                    + " rotation=" + round(metrics.totalRotation())
-                    + " max-step=" + round(metrics.maximumStep())
-                    + " start=" + round(metrics.startError())
-                    + " end=" + round(metrics.finalError())
-                    + " monotonic=" + round(metrics.monotonicRatio())
-                    + " events=" + eventCount + " targets=" + distinctTargets);
+                    + " patterns=" + patternNames(metrics.patternMask())
+                    + " sine-corr=" + round(metrics.sinusoidalCorrelation())
+                    + " sine-cycles=" + round(metrics.sinusoidalCycles())
+                    + " jitter-reversals=" + metrics.jitterReversals()
+                    + " jitter-ratio=" + round(metrics.jitterRatio())
+                    + " initial-speed-ratio=" + round(metrics.initialSpeedRatio())
+                    + " speed-cv=" + round(metrics.speedCoefficientOfVariation())
+                    + " start-error=" + round(metrics.startError())
+                    + " end-error=" + round(metrics.finalError())
+                    + " events=" + eventCount + "/" + requiredEvents
+                    + " targets=" + distinctTargets);
         }
+
         if (confirmed) {
-            alerts.recordViolation(player, checkName,
-                    "&7duration=&e" + round(metrics.durationNanos() / 1_000_000.0) + "ms"
-                            + " &7rotation=&e" + round(metrics.totalRotation()) + "°"
-                            + " &7start=&f" + round(metrics.startError()) + "°"
-                            + " &7end=&f" + round(metrics.finalError()) + "°"
-                            + " &7monotonic=&e" + round(metrics.monotonicRatio())
-                            + " &7events=&e" + eventCount + "/" + requiredEvents
-                            + " &7targets=&f" + distinctTargets);
+            String evidence = "patterns=" + patternNames(metrics.patternMask())
+                    + " &7| sine-corr=" + round(metrics.sinusoidalCorrelation())
+                    + " &7| sine-cycles=" + round(metrics.sinusoidalCycles())
+                    + " &7| jitter=" + metrics.jitterReversals()
+                    + "/" + round(metrics.jitterRatio())
+                    + " &7| initial-speed-ratio=" + round(metrics.initialSpeedRatio())
+                    + " &7| speed-CV=" + round(metrics.speedCoefficientOfVariation())
+                    + " &7| start/end=" + round(metrics.startError())
+                    + "°/" + round(metrics.finalError()) + "°"
+                    + " &7| events=" + eventCount + "/" + requiredEvents
+                    + " &7| targets=" + distinctTargets;
+            alerts.recordViolation(player, checkName, evidence);
             if (debug) {
                 plugin.getLogger().info("[CWguard debug] " + player.getName()
                         + " check=" + checkName + " result=attack-cancelled");
@@ -300,7 +369,8 @@ public final class AimCCheck implements PacketCheck, Listener {
     }
 
     private void pruneRotationSamples(AimState state, long now) {
-        while (!state.samples.isEmpty() && now >= state.samples.peekFirst().timestampNanos()
+        while (!state.samples.isEmpty()
+                && now >= state.samples.peekFirst().timestampNanos()
                 && now - state.samples.peekFirst().timestampNanos() > analysisWindowNanos) {
             state.samples.removeFirst();
         }
@@ -328,6 +398,20 @@ public final class AimCCheck implements PacketCheck, Listener {
         states.clear();
     }
 
+    private static String patternNames(int mask) {
+        List<String> names = new ArrayList<>();
+        if ((mask & AimCMath.PATTERN_SINUSOIDAL) != 0) {
+            names.add("SINUSOIDAL");
+        }
+        if ((mask & AimCMath.PATTERN_JITTER) != 0) {
+            names.add("JITTER");
+        }
+        if ((mask & AimCMath.PATTERN_NO_ACCELERATION) != 0) {
+            names.add("NO_ACCELERATION");
+        }
+        return names.isEmpty() ? "NONE" : String.join("+", names);
+    }
+
     private static int integer(ConfigurationSection section, String path, int fallback) {
         return section == null ? fallback : section.getInt(path, fallback);
     }
@@ -350,14 +434,20 @@ public final class AimCCheck implements PacketCheck, Listener {
     }
 
     private static double round(double value) {
+        if (!Double.isFinite(value)) {
+            return value;
+        }
         return Math.round(value * 1000.0) / 1000.0;
     }
 
-    private record AimEvent(long timestampNanos, int targetEntityId) {
+    private record AimEvent(long timestampNanos, int targetEntityId, int patternMask) {
     }
 
-    private record PendingAttack(int targetEntityId, List<AimCMath.RotationSample> samples,
-                                 long attackNanos) {
+    private record PendingAttack(
+            int targetEntityId,
+            List<AimCMath.RotationSample> samples,
+            long attackNanos
+    ) {
     }
 
     private static final class AimState {
