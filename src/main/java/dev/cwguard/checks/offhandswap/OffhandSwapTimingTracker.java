@@ -13,6 +13,7 @@ final class OffhandSwapTimingTracker {
     private final int requiredSamples;
     private final double fastDelayMillis;
     private final double maximumStableSpreadMillis;
+    private final double maximumPatternDelayMillis;
     private final long maximumCorrelationNanos;
     private final long evidenceWindowNanos;
     private final ArrayDeque<Trigger> triggers = new ArrayDeque<>();
@@ -22,12 +23,14 @@ final class OffhandSwapTimingTracker {
             int requiredSamples,
             double fastDelayMillis,
             double maximumStableSpreadMillis,
+            long maximumPatternDelayNanos,
             long maximumCorrelationNanos,
             long evidenceWindowNanos
     ) {
-        this.requiredSamples = Math.max(3, requiredSamples);
+        this.requiredSamples = Math.max(2, requiredSamples);
         this.fastDelayMillis = Math.max(1.0, fastDelayMillis);
         this.maximumStableSpreadMillis = Math.max(0.1, maximumStableSpreadMillis);
+        this.maximumPatternDelayMillis = Math.max(1.0, maximumPatternDelayNanos / 1_000_000.0);
         this.maximumCorrelationNanos = Math.max(1L, maximumCorrelationNanos);
         this.evidenceWindowNanos = Math.max(
                 this.maximumCorrelationNanos, evidenceWindowNanos);
@@ -94,16 +97,34 @@ final class OffhandSwapTimingTracker {
 
         double minimum = Double.POSITIVE_INFINITY;
         double maximum = Double.NEGATIVE_INFINITY;
+        double mean = 0.0;
         boolean allFast = true;
         for (SwapSample sample : samples) {
             minimum = Math.min(minimum, sample.delayMillis());
             maximum = Math.max(maximum, sample.delayMillis());
+            mean += sample.delayMillis();
             allFast &= sample.delayMillis() <= fastDelayMillis;
         }
+        mean /= samples.size();
 
-        boolean stable = maximum - minimum <= maximumStableSpreadMillis;
-        String pattern = allFast ? "FAST" : stable ? "STABLE" : "NONE";
-        return new Outcome(true, allFast || stable, pattern, delayMillis,
+        double squaredDeviation = 0.0;
+        for (SwapSample sample : samples) {
+            double difference = sample.delayMillis() - mean;
+            squaredDeviation += difference * difference;
+        }
+        double coefficientOfVariation = mean <= 0.0 ? Double.POSITIVE_INFINITY
+                : Math.sqrt(squaredDeviation / samples.size()) / mean;
+
+        boolean withinPatternWindow = maximum <= maximumPatternDelayMillis;
+        boolean stable = withinPatternWindow
+                && maximum - minimum <= maximumStableSpreadMillis;
+        boolean lowVariance = withinPatternWindow
+                && mean <= maximumPatternDelayMillis * 0.80
+                && coefficientOfVariation <= 0.20;
+        String pattern = allFast ? "FAST"
+                : stable ? "STABLE"
+                : lowVariance ? "LOW_VARIANCE" : "NONE";
+        return new Outcome(true, allFast || stable || lowVariance, pattern, delayMillis,
                 trigger.reason(), sampleDescriptions());
     }
 

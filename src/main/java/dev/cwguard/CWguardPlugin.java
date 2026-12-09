@@ -299,12 +299,14 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         Object[][] offhandSwapDefaults = {
             {"enabled", true},
             {"check-name", "OffhandSwap"},
-            {"fast-delay-ms", 80.0},
-            {"stable-max-spread-ms", 3.0},
-            {"required-pattern-samples", 3},
-            {"maximum-correlation-ms", 1500},
+            {"fast-delay-ms", 150.0},
+            {"stable-max-spread-ms", 15.0},
+            {"required-pattern-samples", 2},
+            {"maximum-pattern-delay-ms", 500},
+            {"maximum-correlation-ms", 3000},
             {"evidence-window-ms", 20000},
-            {"alert-cooldown-ms", 6000}
+            {"alert-cooldown-ms", 6000},
+            {"debug.enabled", false}
         };
         for (Object[] setting : offhandSwapDefaults) {
             String key = (String) setting[0];
@@ -312,6 +314,18 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
                 offhandSwapConfig.set(key, setting[1]);
                 offhandSwapConfigChanged = true;
             }
+        }
+        boolean legacyOffhandDefaults = offhandSwapConfig.getInt(
+                "required-pattern-samples", 3) == 3
+                && Math.abs(offhandSwapConfig.getDouble("fast-delay-ms", 80.0) - 80.0) < 0.000001
+                && Math.abs(offhandSwapConfig.getDouble("stable-max-spread-ms", 3.0) - 3.0) < 0.000001
+                && offhandSwapConfig.getLong("maximum-correlation-ms", 1500L) == 1500L;
+        if (legacyOffhandDefaults) {
+            offhandSwapConfig.set("fast-delay-ms", 150.0);
+            offhandSwapConfig.set("stable-max-spread-ms", 15.0);
+            offhandSwapConfig.set("required-pattern-samples", 2);
+            offhandSwapConfig.set("maximum-correlation-ms", 3000);
+            offhandSwapConfigChanged = true;
         }
         if (offhandSwapConfig.contains("packet-event-match-ms")) {
             offhandSwapConfig.set("packet-event-match-ms", null);

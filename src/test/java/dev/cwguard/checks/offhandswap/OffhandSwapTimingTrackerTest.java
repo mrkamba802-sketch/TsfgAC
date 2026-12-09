@@ -7,51 +7,60 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OffhandSwapTimingTrackerTest {
-    private static final long CORRELATION = 1_500_000_000L;
+    private static final long CORRELATION = 3_000_000_000L;
     private static final long EVIDENCE = 20_000_000_000L;
 
     private OffhandSwapTimingTracker tracker() {
-        return new OffhandSwapTimingTracker(3, 80.0, 3.0, CORRELATION, EVIDENCE);
+        return new OffhandSwapTimingTracker(2, 150.0, 15.0,
+                500_000_000L, CORRELATION, EVIDENCE);
     }
 
     @Test
-    void detectsThreeFastPacketSwapsAfterHealthDrops() {
+    void detectsTwoFastInventorySwapsAfterHealthDrops() {
         OffhandSwapTimingTracker tracker = tracker();
         long base = 1_000_000_000L;
 
         tracker.markTrigger(base, "HEALTH_DROP");
-        assertFalse(tracker.recordSwap(base + 61_000_000L,
-                "CLICK_WINDOW").suspicious());
+        assertFalse(tracker.recordSwap(base + 61_000_000L, "CLICK_WINDOW").suspicious());
 
         tracker.markTrigger(base + 2_000_000_000L, "HEALTH_DROP");
-        assertFalse(tracker.recordSwap(base + 2_070_000_000L,
-                "PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND").suspicious());
-
-        tracker.markTrigger(base + 4_000_000_000L, "HEALTH_DROP");
         OffhandSwapTimingTracker.Outcome result = tracker.recordSwap(
-                base + 4_078_000_000L, "CLICK_WINDOW/SWAP button=40");
+                base + 2_070_000_000L, "CLICK_WINDOW/SWAP button=40");
 
         assertTrue(result.suspicious());
         assertEquals("FAST", result.pattern());
-        assertEquals(3, result.samples().size());
+        assertEquals(2, result.samples().size());
     }
 
     @Test
-    void detectsStableDelaysAcrossThreeDifferentPacketSources() {
+    void detectsModeratelyVariableResponseTiming() {
         OffhandSwapTimingTracker tracker = tracker();
         long base = 5_000_000_000L;
+
+        tracker.markTrigger(base, "TOTEM_POP");
+        assertFalse(tracker.recordSwap(base + 120_000_000L, "PLAYER_DIGGING")
+                .suspicious());
+
+        tracker.markTrigger(base + 2_000_000_000L, "HEALTH_DROP");
+        OffhandSwapTimingTracker.Outcome result = tracker.recordSwap(
+                base + 2_165_000_000L, "CLICK_WINDOW/changed-slot-45");
+
+        assertTrue(result.suspicious());
+        assertEquals("LOW_VARIANCE", result.pattern());
+    }
+
+    @Test
+    void detectsStableDelaysAcrossDifferentPacketSources() {
+        OffhandSwapTimingTracker tracker = tracker();
+        long base = 8_000_000_000L;
 
         tracker.markTrigger(base, "TOTEM_POP");
         assertFalse(tracker.recordSwap(base + 102_000_000L,
                 "PLAYER_DIGGING").suspicious());
 
         tracker.markTrigger(base + 2_000_000_000L, "HEALTH_DROP");
-        assertFalse(tracker.recordSwap(base + 2_101_000_000L,
-                "CLICK_WINDOW").suspicious());
-
-        tracker.markTrigger(base + 4_000_000_000L, "HEALTH_DROP");
         OffhandSwapTimingTracker.Outcome result = tracker.recordSwap(
-                base + 4_102_000_000L, "CLICK_WINDOW/changed-slot-45");
+                base + 2_101_000_000L, "CLICK_WINDOW/changed-slot-45");
 
         assertTrue(result.suspicious());
         assertEquals("STABLE", result.pattern());
@@ -60,7 +69,7 @@ class OffhandSwapTimingTrackerTest {
     @Test
     void oneFastManualSwapIsNotEnoughToFlag() {
         OffhandSwapTimingTracker tracker = tracker();
-        long base = 8_000_000_000L;
+        long base = 11_000_000_000L;
 
         tracker.markTrigger(base, "HEALTH_DROP");
         OffhandSwapTimingTracker.Outcome outcome = tracker.recordSwap(
@@ -74,7 +83,7 @@ class OffhandSwapTimingTrackerTest {
     void inventorySwapWithoutRecentDamageIsNotCorrelated() {
         OffhandSwapTimingTracker tracker = tracker();
         OffhandSwapTimingTracker.Outcome outcome =
-                tracker.recordSwap(9_000_000_000L, "CLICK_WINDOW/SWAP");
+                tracker.recordSwap(12_000_000_000L, "CLICK_WINDOW/SWAP");
 
         assertFalse(outcome.correlated());
         assertEquals(0, tracker.sampleCount());
@@ -83,7 +92,7 @@ class OffhandSwapTimingTrackerTest {
     @Test
     void ignoresSwapOutsideCorrelationWindow() {
         OffhandSwapTimingTracker tracker = tracker();
-        long base = 10_000_000_000L;
+        long base = 13_000_000_000L;
         tracker.markTrigger(base, "HEALTH_DROP");
 
         OffhandSwapTimingTracker.Outcome outcome = tracker.recordSwap(
@@ -96,7 +105,7 @@ class OffhandSwapTimingTrackerTest {
     @Test
     void totemPopHealthPacketDoesNotCreateDuplicateTrigger() {
         OffhandSwapTimingTracker tracker = tracker();
-        long base = 12_000_000_000L;
+        long base = 15_000_000_000L;
         tracker.markTrigger(base, "TOTEM_POP");
         tracker.markTrigger(base + 80_000_000L, "HEALTH_DROP");
 
@@ -105,9 +114,9 @@ class OffhandSwapTimingTrackerTest {
     }
 
     @Test
-    void irregularDelaysDoNotFlag() {
+    void irregularOrSlowDelaysDoNotFlag() {
         OffhandSwapTimingTracker tracker = tracker();
-        long base = 14_000_000_000L;
+        long base = 17_000_000_000L;
         long[] delays = {150, 490, 260};
 
         for (int i = 0; i < delays.length; i++) {
@@ -117,5 +126,18 @@ class OffhandSwapTimingTrackerTest {
                     trigger + delays[i] * 1_000_000L, "CLICK_WINDOW");
             assertFalse(result.suspicious());
         }
+    }
+
+    @Test
+    void ignoresRepeatedButTooSlowResponses() {
+        OffhandSwapTimingTracker tracker = tracker();
+        long base = 20_000_000_000L;
+        tracker.markTrigger(base, "HEALTH_DROP");
+        assertFalse(tracker.recordSwap(base + 650_000_000L, "CLICK_WINDOW")
+                .suspicious());
+
+        tracker.markTrigger(base + 2_000_000_000L, "HEALTH_DROP");
+        assertFalse(tracker.recordSwap(base + 2_660_000_000L, "CLICK_WINDOW")
+                .suspicious());
     }
 }

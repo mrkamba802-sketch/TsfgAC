@@ -143,7 +143,7 @@ Baritone-A is driven by incoming PacketEvents packets. It tracks player rotation
 
 ## OffhandSwap
 
-OffhandSwap is fully PacketEvents-based. Outgoing `UPDATE_HEALTH` and `ENTITY_STATUS` packets provide health-drop and totem-pop triggers; incoming `PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND` and `CLICK_WINDOW` packets identify offhand swaps. It recognizes inventory `SWAP` with button 40, direct slot 45 changes, and changed-slot maps used by inventory/HUD drag actions. The replacement item does not need to be held in the main hand, and no Bukkit inventory event is required. After three correlated responses, it flags either three delays at or below 80 ms or a repeatable delay spread within 3 ms, then cancels the packet that confirms the pattern.
+OffhandSwap is fully PacketEvents-based. Outgoing `UPDATE_HEALTH` and `ENTITY_STATUS` packets provide health-drop and totem-pop triggers; incoming `PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND`, `CLICK_WINDOW`, and creative inventory-slot packets are inspected for offhand changes. It recognizes inventory `SWAP` with offhand button 40, direct player-inventory slot 45 clicks, and changed-slot maps. Timing analysis now requires two repeated responses and tolerates moderate variation (fast responses, tightly repeated delays, or low-variance delays up to the configured pattern window). One manual swap is not enough. Set `checks.offhand-swap.debug.enabled: true` temporarily to log recognized offhand packets, trigger correlation, and why a sample did not flag.
 
 ## NoSlow
 

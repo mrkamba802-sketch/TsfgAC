@@ -4,6 +4,7 @@ import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClickWindow;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientCreativeInventoryAction;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityStatus;
@@ -27,7 +28,6 @@ import java.util.concurrent.ConcurrentHashMap;
  * opening a visible inventory screen.
  */
 public final class OffhandSwapCheck implements PacketCheck {
-    private static final int OFFHAND_CONTAINER_SLOT = 45;
     private static final int TOTEM_ENTITY_STATUS = 35;
 
     private final JavaPlugin plugin;
@@ -36,7 +36,9 @@ public final class OffhandSwapCheck implements PacketCheck {
     private final double fastDelayMillis;
     private final double stableSpreadMillis;
     private final int requiredSamples;
+    private final long maximumPatternDelayNanos;
     private final long maximumCorrelationNanos;
+    private final boolean debugEnabled;
     private final long evidenceWindowNanos;
     private final long alertCooldownNanos;
 
@@ -51,12 +53,15 @@ public final class OffhandSwapCheck implements PacketCheck {
         this.plugin = plugin;
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "OffhandSwap");
-        this.fastDelayMillis = bounded(config, "fast-delay-ms", 80.0, 20.0, 250.0);
+        this.fastDelayMillis = bounded(config, "fast-delay-ms", 150.0, 20.0, 300.0);
         this.stableSpreadMillis = bounded(
-                config, "stable-max-spread-ms", 3.0, 0.5, 20.0);
-        this.requiredSamples = clamp(config.getInt("required-pattern-samples", 3), 3, 6);
+                config, "stable-max-spread-ms", 15.0, 0.5, 50.0);
+        this.requiredSamples = clamp(config.getInt("required-pattern-samples", 2), 2, 6);
+        this.maximumPatternDelayNanos = millis(
+                config, "maximum-pattern-delay-ms", 500L);
         this.maximumCorrelationNanos = millis(
-                config, "maximum-correlation-ms", 1500L);
+                config, "maximum-correlation-ms", 3000L);
+        this.debugEnabled = config.getBoolean("debug.enabled", false);
         this.evidenceWindowNanos = millis(
                 config, "evidence-window-ms", 20_000L);
         this.alertCooldownNanos = millis(
@@ -85,6 +90,7 @@ public final class OffhandSwapCheck implements PacketCheck {
                     && status.getEntityId() == event.getUser().getEntityId()) {
                 synchronized (state) {
                     state.tracker.markTrigger(now, "TOTEM_POP");
+                    debug(playerId, "trigger=TOTEM_POP");
                 }
             }
             return;
@@ -102,6 +108,8 @@ public final class OffhandSwapCheck implements PacketCheck {
                 if (state.hasHealth
                         && currentHealth < state.lastHealth - 0.05f) {
                     state.tracker.markTrigger(now, "HEALTH_DROP");
+                    debug(playerId, "trigger=HEALTH_DROP health="
+                            + currentHealth + " previous=" + state.lastHealth);
                 }
                 state.lastHealth = currentHealth;
                 state.hasHealth = true;
@@ -136,9 +144,20 @@ public final class OffhandSwapCheck implements PacketCheck {
             WrapperPlayClientPlayerDigging digging =
                     new WrapperPlayClientPlayerDigging(event);
             if (digging.getAction() != null
-                    && "SWAP_ITEM_WITH_OFFHAND".equals(digging.getAction().name())) {
+                    && OffhandSwapPacketClassifier.isDiggingSwap(
+                            digging.getAction().name())) {
                 processSwap(playerId, state, now,
                         "PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND", event);
+            }
+            return;
+        }
+
+        if (event.getPacketType() == PacketType.Play.Client.CREATIVE_INVENTORY_ACTION) {
+            WrapperPlayClientCreativeInventoryAction creative =
+                    new WrapperPlayClientCreativeInventoryAction(event);
+            if (OffhandSwapPacketClassifier.isCreativeOffhandChange(creative.getSlot())) {
+                processSwap(playerId, state, now,
+                        "CREATIVE_INVENTORY_ACTION(slot=45)", event);
             }
             return;
         }
@@ -149,7 +168,17 @@ public final class OffhandSwapCheck implements PacketCheck {
 
         WrapperPlayClientClickWindow click =
                 new WrapperPlayClientClickWindow(event);
-        if (!isOffhandSwap(click)) {
+        java.util.Set<Integer> changedSlots = click.getSlots()
+                .map(java.util.Map::keySet)
+                .orElse(java.util.Set.of());
+        boolean offhandChange = OffhandSwapPacketClassifier.isClickWindowOffhandChange(
+                click.getWindowId(),
+                click.getSlot(),
+                click.getButton(),
+                click.getWindowClickType().name(),
+                changedSlots
+        );
+        if (!offhandChange) {
             return;
         }
 
@@ -158,6 +187,7 @@ public final class OffhandSwapCheck implements PacketCheck {
                 + ",window=" + click.getWindowId()
                 + ",slot=" + click.getSlot()
                 + ",button=" + click.getButton()
+                + ",changed=" + changedSlots
                 + ")";
 
         synchronized (state) {
@@ -168,22 +198,6 @@ public final class OffhandSwapCheck implements PacketCheck {
             }
         }
         processSwap(playerId, state, now, source, event);
-    }
-
-    private boolean isOffhandSwap(WrapperPlayClientClickWindow click) {
-        boolean inventoryOffhandHotkey = "SWAP".equals(
-                click.getWindowClickType().name()) && click.getButton() == 40;
-
-        // Container slot 45 is the offhand slot in the player's inventory.
-        // A non-zero container window has a different slot layout.
-        boolean playerInventoryWindow = click.getWindowId() == 0;
-        boolean directOffhandSlot = playerInventoryWindow
-                && click.getSlot() == OFFHAND_CONTAINER_SLOT;
-        boolean changedOffhandSlot = playerInventoryWindow && click.getSlots()
-                .map(slots -> slots.containsKey(OFFHAND_CONTAINER_SLOT))
-                .orElse(false);
-
-        return inventoryOffhandHotkey || directOffhandSlot || changedOffhandSlot;
     }
 
     private void processSwap(
@@ -197,7 +211,15 @@ public final class OffhandSwapCheck implements PacketCheck {
         boolean shouldAlert = false;
         synchronized (state) {
             outcome = state.tracker.recordSwap(timestampNanos, source);
-            if (!outcome.correlated() || !outcome.suspicious()) {
+            if (!outcome.correlated()) {
+                debug(playerId, "offhand-packet seen but no recent health/totem trigger: "
+                        + source);
+                return;
+            }
+            debug(playerId, "correlated-swap suspicious=" + outcome.suspicious()
+                    + " pattern=" + outcome.pattern()
+                    + " delay=" + round(outcome.delayMillis()) + "ms");
+            if (!outcome.suspicious()) {
                 return;
             }
 
@@ -219,6 +241,12 @@ public final class OffhandSwapCheck implements PacketCheck {
                     + " &7| samples=[" + String.join(", ", outcome.samples()) + "]"
                     + " &7| source=" + source;
             report(playerId, evidence);
+        }
+    }
+
+    private void debug(UUID playerId, String message) {
+        if (debugEnabled) {
+            plugin.getLogger().info("[OffhandSwap] " + playerId + " " + message);
         }
     }
 
@@ -293,6 +321,7 @@ public final class OffhandSwapCheck implements PacketCheck {
                     requiredSamples,
                     fastDelayMillis,
                     stableSpreadMillis,
+                    maximumPatternDelayNanos,
                     maximumCorrelationNanos,
                     evidenceWindowNanos
             );

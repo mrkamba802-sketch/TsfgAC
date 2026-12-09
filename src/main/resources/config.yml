@@ -233,14 +233,18 @@ checks:
     enabled: true
     check-name: "OffhandSwap"
 
-    # Three confirmed post-damage swaps are required. The check accepts any
-    # item type in the offhand, not only Totems of Undying.
-    fast-delay-ms: 80.0
-    stable-max-spread-ms: 3.0
-    required-pattern-samples: 3
-    maximum-correlation-ms: 1500
+    # Detect dedicated offhand-swap packets and inventory clicks that mutate
+    # player-inventory slot 45, including SWAP with button 40 and changed slots.
+    # Require two repeated post-damage/totem responses, not a single manual swap.
+    fast-delay-ms: 150.0
+    stable-max-spread-ms: 15.0
+    required-pattern-samples: 2
+    maximum-pattern-delay-ms: 500
+    maximum-correlation-ms: 3000
     evidence-window-ms: 20000
     alert-cooldown-ms: 6000
+    debug:
+      enabled: false
 
   no-slow:
     enabled: true
