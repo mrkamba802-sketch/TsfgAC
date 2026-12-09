@@ -17,12 +17,12 @@ class BaritoneMiningMathTest {
     private static final double ANGLE_TOLERANCE = 3.0;
     private static final double MIN_TURN_RATIO = 0.90;
     private static final double MAX_INTERVAL_CV = 0.08;
-    private static final long MAX_HANDOFF_NANOS = 180_000_000L;
-    private static final long MIN_BLOCK_NANOS = 35_000_000L;
+    private static final long MAX_HANDOFF_NANOS = 600_000_000L;
+    private static final long MIN_BLOCK_NANOS = 0L;
     private static final long MAX_BLOCK_NANOS = 8_000_000_000L;
     private static final int MAX_TARGET_STEP = 4;
-    private static final double MIN_STRAIGHT_PATH_RATIO = 0.80;
-    private static final long MAX_STRAIGHT_HANDOFF_NANOS = 75_000_000L;
+    private static final double MIN_STRAIGHT_PATH_RATIO = 0.67;
+    private static final long MAX_STRAIGHT_HANDOFF_NANOS = 400_000_000L;
 
     @Test
     void detectsRepeatedExactQuarterTurnsAndStableMiningIntervals() {
@@ -93,7 +93,7 @@ class BaritoneMiningMathTest {
         long base = 1_000_000_000L;
         for (int i = 0; i < REQUIRED_BLOCKS; i++) {
             long started = base + i * 600_000_000L;
-            long completed = started + 500_000_000L;
+            long completed = started + 50_000_000L;
             cycles.add(new BaritoneMiningMath.Cycle(
                     WORLD_ID, i, 64, 0, 0.0f, started, completed
             ));
@@ -127,7 +127,7 @@ class BaritoneMiningMathTest {
     @Test
     void ignoresMiningSequencesWithLongHandoffs() {
         List<BaritoneMiningMath.Cycle> cycles = cycles(
-                new long[]{900, 900, 900, 900, 900, 900, 900},
+                new long[]{1200, 1200, 1200, 1200, 1200, 1200, 1200},
                 new long[]{500, 500, 500, 500, 500, 500, 500},
                 90.0f
         );
