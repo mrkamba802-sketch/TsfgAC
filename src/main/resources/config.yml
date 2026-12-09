@@ -210,24 +210,31 @@ checks:
     enabled: true
     check-name: "Baritone / AutoMine"
 
-    # Require a full clean chain. Any abort or second START while a block is
-    # pending discards the chain. Creative/instant-break blocks are ignored.
+    # PacketEvents START_DIGGING / FINISHED_DIGGING must be paired with a
+    # successful server BlockBreakEvent. ABORT, extra STARTs and tool changes
+    # discard the current sequence.
     required-blocks: 7
-
-    # Repeated near-90 degree yaw changes between completed blocks.
     angle-tolerance-degrees: 3.0
     minimum-quarter-turn-ratio: 0.90
-
-    # Start-to-start timing must remain highly regular; a new block must start
-    # shortly after the previous block completed.
     maximum-start-interval-cv: 0.08
     maximum-transition-delay-ms: 180
-
-    # Ignore implausibly short/long block-damage cycles and bound the target path.
     minimum-block-duration-ms: 35
     maximum-block-duration-ms: 8000
     maximum-target-step: 4
+    evidence-window-ms: 20000
+    alert-cooldown-ms: 6000
 
+  offhand-swap:
+    enabled: true
+    check-name: "OffhandSwap"
+
+    # Three confirmed post-damage swaps are required. The check accepts any
+    # item type in the offhand, not only Totems of Undying.
+    fast-delay-ms: 80.0
+    stable-max-spread-ms: 3.0
+    required-pattern-samples: 3
+    maximum-correlation-ms: 1500
+    packet-event-match-ms: 750
     evidence-window-ms: 20000
     alert-cooldown-ms: 6000
 

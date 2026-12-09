@@ -1,6 +1,11 @@
 package dev.cwguard.checks.baritone;
 
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import dev.cwguard.alerts.AlertManager;
+import dev.cwguard.checks.PacketCheck;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
@@ -9,8 +14,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockDamageAbortEvent;
-import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -21,19 +24,21 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Alert-only Baritone/AutoMine heuristic.
+ * PacketEvents-based Baritone/AutoMine mining-pattern heuristic.
  *
- * A sample is recorded only for one uninterrupted block-damage start followed
- * by a successful BlockBreakEvent. Aborts, repeated starts, tool changes,
- * cancelled breaks and world changes discard the current evidence window.
+ * START_DIGGING, FINISHED_DIGGING and CANCELLED_DIGGING are captured directly
+ * from the client connection. A Bukkit BlockBreakEvent is used only as the
+ * server-authoritative confirmation that the requested block really broke.
  */
-public final class BaritoneMiningCheck implements Listener {
+public final class BaritoneMiningCheck implements PacketCheck, Listener {
+    private static final long MAX_UNCONFIRMED_BREAK_NANOS = 1_500_000_000L;
+    private static final int MAX_PENDING_BREAKS = 4;
+
     private final JavaPlugin plugin;
     private final AlertManager alerts;
     private final String checkName;
@@ -49,8 +54,10 @@ public final class BaritoneMiningCheck implements Listener {
     private final long evidenceWindowNanos;
     private final long alertCooldownNanos;
 
-    // All Bukkit mining and player events are processed on the server thread.
-    private final Map<UUID, MiningState> states = new HashMap<>();
+    // Packet callbacks run off-thread; Bukkit block-break/lifecycle callbacks
+    // run on the server thread. Every access to a player state is synchronized.
+    private final Map<UUID, MiningState> states = new ConcurrentHashMap<>();
+    private volatile boolean active = true;
 
     public BaritoneMiningCheck(
             JavaPlugin plugin,
@@ -80,137 +87,216 @@ public final class BaritoneMiningCheck implements Listener {
                 config, "alert-cooldown-ms", 6000L);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onBlockDamage(BlockDamageEvent event) {
-        Player player = event.getPlayer();
-        UUID playerId = player.getUniqueId();
-        MiningState state = states.computeIfAbsent(playerId, ignored -> new MiningState());
-
-        if (event.isCancelled() || !isEligible(player)
-                || event.getInstaBreak()
-                || !event.getBlock().getWorld().equals(player.getWorld())) {
-            state.resetEvidence();
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (!active) {
             return;
         }
 
-        // A second START before the previous block was successfully broken
-        // means the mining attempt was restarted or another click intervened.
-        // Do not count either sequence as a clean one-click mining cycle.
-        if (state.pending != null) {
-            state.resetEvidence();
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
         }
 
-        Location location = player.getLocation();
-        state.pending = new PendingBlock(
-                event.getBlock().getWorld().getUID(),
-                event.getBlock().getX(),
-                event.getBlock().getY(),
-                event.getBlock().getZ(),
-                location.getYaw(),
-                System.nanoTime()
-        );
-    }
+        long now = System.nanoTime();
+        MiningState state = states.computeIfAbsent(playerId, ignored -> new MiningState());
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onBlockDamageAbort(BlockDamageAbortEvent event) {
-        MiningState state = states.get(event.getPlayer().getUniqueId());
-        if (state != null && state.pending != null
-                && state.pending.matches(event.getBlock())) {
-            state.resetEvidence();
+        if (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
+            WrapperPlayClientPlayerFlying flying =
+                    new WrapperPlayClientPlayerFlying(event);
+            if (!flying.hasRotationChanged()) {
+                return;
+            }
+
+            com.github.retrooper.packetevents.protocol.world.Location location =
+                    flying.getLocation();
+            if (location == null || !Float.isFinite(location.getYaw())
+                    || !Float.isFinite(location.getPitch())
+                    || location.getPitch() < -90.0f || location.getPitch() > 90.0f) {
+                return;
+            }
+
+            synchronized (state) {
+                state.lastYaw = location.getYaw();
+                state.hasRotation = true;
+            }
+            return;
+        }
+
+        if (event.getPacketType() != PacketType.Play.Client.PLAYER_DIGGING) {
+            return;
+        }
+
+        WrapperPlayClientPlayerDigging digging =
+                new WrapperPlayClientPlayerDigging(event);
+        if (digging.getBlockPosition() == null || digging.getAction() == null) {
+            return;
+        }
+
+        var position = digging.getBlockPosition();
+        int x = position.getX();
+        int y = position.getY();
+        int z = position.getZ();
+        String action = digging.getAction().name();
+
+        synchronized (state) {
+            if ("START_DIGGING".equals(action)) {
+                // A new start before the preceding attempt completed means the
+                // previous cycle was interrupted or involved extra clicks.
+                if (state.pending != null || !state.completedPackets.isEmpty()) {
+                    state.resetEvidence();
+                }
+                state.pending = new PendingBlock(
+                        x, y, z, state.hasRotation ? state.lastYaw : 0.0f, now
+                );
+            } else if ("CANCELLED_DIGGING".equals(action)) {
+                if (state.pending != null && state.pending.matches(x, y, z)) {
+                    state.resetEvidence();
+                } else {
+                    state.resetEvidence();
+                }
+            } else if ("FINISHED_DIGGING".equals(action)) {
+                PendingBlock pending = state.pending;
+                if (pending == null || !pending.matches(x, y, z)) {
+                    state.resetEvidence();
+                    return;
+                }
+
+                long duration = now - pending.startedAtNanos();
+                state.pending = null;
+                if (duration < minimumBlockDurationNanos
+                        || duration > maximumBlockDurationNanos) {
+                    state.resetEvidence();
+                    return;
+                }
+
+                state.completedPackets.addLast(new CompletedPacket(
+                        pending.x(), pending.y(), pending.z(),
+                        pending.yaw(), pending.startedAtNanos(), now
+                ));
+                while (state.completedPackets.size() > MAX_PENDING_BREAKS) {
+                    state.completedPackets.removeFirst();
+                }
+            }
         }
     }
 
+    /**
+     * Confirms a client FINISHED_DIGGING packet with the server's actual
+     * successful break event. A client stop packet alone never counts as a
+     * mined block.
+     */
     @EventHandler(priority = EventPriority.MONITOR)
     public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
-        UUID playerId = player.getUniqueId();
-        MiningState state = states.get(playerId);
+        MiningState state = states.get(player.getUniqueId());
         if (state == null) {
             return;
         }
 
         if (event.isCancelled() || !isEligible(player)) {
-            state.resetEvidence();
-            return;
-        }
-
-        PendingBlock pending = state.pending;
-        if (pending == null || !pending.matches(event.getBlock())) {
-            state.resetEvidence();
-            return;
-        }
-
-        long completedAt = System.nanoTime();
-        long blockDuration = completedAt - pending.startedAtNanos();
-        state.pending = null;
-
-        if (blockDuration < minimumBlockDurationNanos
-                || blockDuration > maximumBlockDurationNanos) {
-            state.resetEvidence();
-            return;
-        }
-
-        state.cycles.addLast(new BaritoneMiningMath.Cycle(
-                pending.worldId(),
-                pending.x(),
-                pending.y(),
-                pending.z(),
-                pending.yaw(),
-                pending.startedAtNanos(),
-                completedAt
-        ));
-
-        while (state.cycles.size() > requiredBlocks) {
-            state.cycles.removeFirst();
-        }
-        while (!state.cycles.isEmpty()
-                && completedAt - state.cycles.peekFirst().startedAtNanos()
-                > evidenceWindowNanos) {
-            state.cycles.removeFirst();
-        }
-
-        if (state.cycles.size() < requiredBlocks) {
-            return;
-        }
-
-        BaritoneMiningMath.Analysis analysis = BaritoneMiningMath.analyze(
-                new ArrayList<>(state.cycles),
-                requiredBlocks,
-                angleToleranceDegrees,
-                minimumQuarterTurnRatio,
-                maximumStartIntervalCv,
-                maximumTransitionDelayNanos,
-                minimumBlockDurationNanos,
-                maximumBlockDurationNanos,
-                maximumTargetStep
-        );
-
-        if (!analysis.suspicious()) {
-            return;
-        }
-
-        if (completedAt - state.lastAlertNanos >= alertCooldownNanos
-                || state.lastAlertNanos == 0L) {
-            String evidence = "blocks=" + requiredBlocks
-                    + " &7| 90° turns=" + analysis.quarterTurns()
-                    + "/" + analysis.transitions()
-                    + " &7| timing-CV="
-                    + String.format(java.util.Locale.ROOT, "%.3f",
-                    analysis.startIntervalCv())
-                    + " &7| handoff="
-                    + String.format(java.util.Locale.ROOT, "%.0f",
-                    analysis.averageHandoffMillis()) + "ms";
-            alerts.recordViolation(player, checkName, evidence);
-            state.lastAlertNanos = completedAt;
-
-            if (plugin.getConfig().getBoolean("general.debug", false)) {
-                plugin.getLogger().info("[CWguard debug] " + player.getName()
-                        + " check=" + checkName + " " + evidence);
+            synchronized (state) {
+                state.resetEvidence();
             }
+            return;
         }
 
-        // Require a fresh complete sequence before recording another violation.
-        state.cycles.clear();
+        long now = System.nanoTime();
+        CompletedPacket completed;
+        synchronized (state) {
+            while (!state.completedPackets.isEmpty()
+                    && now - state.completedPackets.peekFirst().completedAtNanos()
+                    > MAX_UNCONFIRMED_BREAK_NANOS) {
+                state.completedPackets.removeFirst();
+                state.cycles.clear();
+            }
+
+            completed = null;
+            var iterator = state.completedPackets.iterator();
+            while (iterator.hasNext()) {
+                CompletedPacket candidate = iterator.next();
+                if (candidate.matches(event.getBlock())) {
+                    completed = candidate;
+                    iterator.remove();
+                    break;
+                }
+            }
+
+            if (completed == null) {
+                state.resetEvidence();
+                return;
+            }
+
+            long blockDuration = completed.completedAtNanos()
+                    - completed.startedAtNanos();
+            if (blockDuration < minimumBlockDurationNanos
+                    || blockDuration > maximumBlockDurationNanos) {
+                state.resetEvidence();
+                return;
+            }
+
+            state.cycles.addLast(new BaritoneMiningMath.Cycle(
+                    event.getBlock().getWorld().getUID(),
+                    completed.x(),
+                    completed.y(),
+                    completed.z(),
+                    completed.yaw(),
+                    completed.startedAtNanos(),
+                    completed.completedAtNanos()
+            ));
+
+            while (state.cycles.size() > requiredBlocks) {
+                state.cycles.removeFirst();
+            }
+            while (!state.cycles.isEmpty()
+                    && completed.completedAtNanos()
+                    - state.cycles.peekFirst().startedAtNanos() > evidenceWindowNanos) {
+                state.cycles.removeFirst();
+            }
+
+            if (state.cycles.size() < requiredBlocks) {
+                return;
+            }
+
+            BaritoneMiningMath.Analysis analysis = BaritoneMiningMath.analyze(
+                    new ArrayList<>(state.cycles),
+                    requiredBlocks,
+                    angleToleranceDegrees,
+                    minimumQuarterTurnRatio,
+                    maximumStartIntervalCv,
+                    maximumTransitionDelayNanos,
+                    minimumBlockDurationNanos,
+                    maximumBlockDurationNanos,
+                    maximumTargetStep
+            );
+
+            if (!analysis.suspicious()) {
+                return;
+            }
+
+            if (state.lastAlertNanos == 0L
+                    || completed.completedAtNanos() - state.lastAlertNanos >= alertCooldownNanos) {
+                String evidence = "blocks=" + requiredBlocks
+                        + " &7| 90° turns=" + analysis.quarterTurns()
+                        + "/" + analysis.transitions()
+                        + " &7| timing-CV="
+                        + String.format(java.util.Locale.ROOT, "%.3f",
+                        analysis.startIntervalCv())
+                        + " &7| handoff="
+                        + String.format(java.util.Locale.ROOT, "%.0f",
+                        analysis.averageHandoffMillis()) + "ms";
+                alerts.recordViolation(player, checkName, evidence);
+                state.lastAlertNanos = completed.completedAtNanos();
+
+                if (plugin.getConfig().getBoolean("general.debug", false)) {
+                    plugin.getLogger().info("[CWguard debug] " + player.getName()
+                            + " check=" + checkName + " " + evidence);
+                }
+            }
+
+            // Require a new complete series after each confirmed detection.
+            state.cycles.clear();
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -244,13 +330,15 @@ public final class BaritoneMiningCheck implements Listener {
     }
 
     public void clear() {
+        active = false;
         states.clear();
     }
 
     private boolean isEligible(Player player) {
+        GameMode mode = player.getGameMode();
         return player.isOnline()
                 && !player.isDead()
-                && player.getGameMode() == GameMode.SURVIVAL
+                && mode == GameMode.SURVIVAL
                 && !player.isInsideVehicle()
                 && !player.isFlying();
     }
@@ -258,7 +346,9 @@ public final class BaritoneMiningCheck implements Listener {
     private void reset(Player player) {
         MiningState state = states.get(player.getUniqueId());
         if (state != null) {
-            state.resetEvidence();
+            synchronized (state) {
+                state.resetEvidence();
+            }
         }
     }
 
@@ -286,28 +376,41 @@ public final class BaritoneMiningCheck implements Listener {
 
     private static final class MiningState {
         private final ArrayDeque<BaritoneMiningMath.Cycle> cycles = new ArrayDeque<>();
+        private final ArrayDeque<CompletedPacket> completedPackets = new ArrayDeque<>();
         private PendingBlock pending;
+        private float lastYaw;
+        private boolean hasRotation;
         private long lastAlertNanos;
 
         private void resetEvidence() {
             pending = null;
+            completedPackets.clear();
             cycles.clear();
         }
     }
 
     private record PendingBlock(
-            UUID worldId,
             int x,
             int y,
             int z,
             float yaw,
             long startedAtNanos
     ) {
+        private boolean matches(int bx, int by, int bz) {
+            return x == bx && y == by && z == bz;
+        }
+    }
+
+    private record CompletedPacket(
+            int x,
+            int y,
+            int z,
+            float yaw,
+            long startedAtNanos,
+            long completedAtNanos
+    ) {
         private boolean matches(org.bukkit.block.Block block) {
-            return block.getWorld().getUID().equals(worldId)
-                    && block.getX() == x
-                    && block.getY() == y
-                    && block.getZ() == z;
+            return block.getX() == x && block.getY() == y && block.getZ() == z;
         }
     }
 }

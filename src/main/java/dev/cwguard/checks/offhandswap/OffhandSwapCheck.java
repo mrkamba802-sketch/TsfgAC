@@ -1,0 +1,402 @@
+package dev.cwguard.checks.offhandswap;
+
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClickWindow;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
+import dev.cwguard.alerts.AlertManager;
+import dev.cwguard.checks.PacketCheck;
+import org.bukkit.GameMode;
+import org.bukkit.Material;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityResurrectEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * PacketEvents-based OffhandSwap timing heuristic.
+ *
+ * Packet timestamps are captured on the connection thread. Bukkit events are
+ * used to confirm that the packet sequence actually produced an offhand swap.
+ * All item types are evaluated; one quick manual swap never flags a player.
+ */
+public final class OffhandSwapCheck implements PacketCheck, Listener {
+    private final AlertManager alerts;
+    private final String checkName;
+    private final double fastDelayMillis;
+    private final double stableSpreadMillis;
+    private final long maximumCorrelationNanos;
+    private final long packetEventMatchNanos;
+    private final long evidenceWindowNanos;
+    private final long alertCooldownNanos;
+    private final int requiredSamples;
+
+    private final Map<UUID, PlayerState> players = new ConcurrentHashMap<>();
+    private volatile boolean active = true;
+
+    public OffhandSwapCheck(
+            JavaPlugin plugin,
+            ConfigurationSection config,
+            AlertManager alerts
+    ) {
+        this.alerts = alerts;
+        this.checkName = config.getString("check-name", "OffhandSwap");
+        this.fastDelayMillis = bounded(config, "fast-delay-ms", 80.0, 20.0, 250.0);
+        this.stableSpreadMillis = bounded(
+                config, "stable-max-spread-ms", 3.0, 0.5, 20.0);
+        this.requiredSamples = clamp(config.getInt("required-pattern-samples", 3), 3, 6);
+        this.maximumCorrelationNanos = millis(
+                config, "maximum-correlation-ms", 1500L);
+        this.packetEventMatchNanos = millis(
+                config, "packet-event-match-ms", 750L);
+        this.evidenceWindowNanos = millis(
+                config, "evidence-window-ms", 20_000L);
+        this.alertCooldownNanos = millis(
+                config, "alert-cooldown-ms", 6000L);
+    }
+
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (!active) {
+            return;
+        }
+
+        UUID playerId = event.getUser().getUUID();
+        if (playerId == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        PlayerState state = players.computeIfAbsent(playerId,
+                ignored -> new PlayerState(requiredSamples, fastDelayMillis,
+                        stableSpreadMillis, maximumCorrelationNanos, evidenceWindowNanos));
+
+        if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
+            WrapperPlayClientHeldItemChange held =
+                    new WrapperPlayClientHeldItemChange(event);
+            synchronized (state) {
+                state.lastHeldChangeNanos = now;
+                state.lastHeldSlot = held.getSlot();
+            }
+            return;
+        }
+
+        if (event.getPacketType() == PacketType.Play.Client.PLAYER_DIGGING) {
+            WrapperPlayClientPlayerDigging digging =
+                    new WrapperPlayClientPlayerDigging(event);
+            if (digging.getAction() != null
+                    && "SWAP_ITEM_WITH_OFFHAND".equals(digging.getAction().name())) {
+                synchronized (state) {
+                    state.addSignal(new PacketSignal(
+                            SignalType.OFFHAND_KEY, now,
+                            "PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND", -1, -1
+                    ));
+                }
+            }
+            return;
+        }
+
+        if (event.getPacketType() == PacketType.Play.Client.CLICK_WINDOW) {
+            WrapperPlayClientClickWindow click =
+                    new WrapperPlayClientClickWindow(event);
+            synchronized (state) {
+                boolean heldRecently = state.lastHeldChangeNanos > 0L
+                        && now >= state.lastHeldChangeNanos
+                        && now - state.lastHeldChangeNanos <= 300_000_000L;
+                String description = "CLICK_WINDOW"
+                        + (heldRecently
+                        ? "+HELD_ITEM_CHANGE(slot=" + state.lastHeldSlot + ")"
+                        : "")
+                        + "(window=" + click.getWindowId()
+                        + ",slot=" + click.getSlot()
+                        + ",button=" + click.getButton()
+                        + ",type=" + click.getWindowClickType().name() + ")";
+                state.addSignal(new PacketSignal(
+                        SignalType.WINDOW_CLICK, now, description,
+                        click.getWindowId(), click.getSlot()
+                ));
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDamage(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof Player player)
+                || !Double.isFinite(event.getFinalDamage())
+                || event.getFinalDamage() <= 0.0
+                || !isEligible(player)) {
+            return;
+        }
+
+        PlayerState state = stateFor(player);
+        synchronized (state) {
+            state.tracker.markTrigger(System.nanoTime(), "HEALTH_DROP");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTotemPop(EntityResurrectEvent event) {
+        if (!(event.getEntity() instanceof Player player) || !isEligible(player)) {
+            return;
+        }
+
+        PlayerState state = stateFor(player);
+        synchronized (state) {
+            state.tracker.markTrigger(System.nanoTime(), "TOTEM_POP");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onSwapHands(PlayerSwapHandItemsEvent event) {
+        Player player = event.getPlayer();
+        PlayerState state = players.get(player.getUniqueId());
+        if (state == null || !isEligible(player)) {
+            return;
+        }
+
+        PacketSignal signal;
+        synchronized (state) {
+            signal = state.consumeSignal(SignalType.OFFHAND_KEY,
+                    System.nanoTime(), packetEventMatchNanos);
+        }
+        if (signal == null) {
+            return;
+        }
+
+        ItemStack newOffhand = event.getOffHandItem();
+        String itemType = newOffhand == null
+                ? "AIR" : newOffhand.getType().name();
+        confirmSwap(player, state, signal, itemType);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || !isEligible(player)) {
+            return;
+        }
+
+        boolean offhandAction = event.getClick() == ClickType.SWAP_OFFHAND
+                || (event.getClickedInventory() instanceof PlayerInventory
+                && event.getSlot() == 40);
+        if (!offhandAction) {
+            return;
+        }
+
+        PlayerState state = players.get(player.getUniqueId());
+        if (state == null) {
+            return;
+        }
+
+        PacketSignal signal;
+        synchronized (state) {
+            signal = state.consumeSignal(SignalType.WINDOW_CLICK,
+                    System.nanoTime(), packetEventMatchNanos);
+        }
+        if (signal == null) {
+            return;
+        }
+
+        String itemType = describeClickedItem(event);
+        confirmSwap(player, state, signal, itemType);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onTeleport(PlayerTeleportEvent event) {
+        reset(event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        reset(event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent event) {
+        players.remove(event.getPlayer().getUniqueId());
+    }
+
+    public void clear() {
+        active = false;
+        players.clear();
+    }
+
+    private void confirmSwap(
+            Player player,
+            PlayerState state,
+            PacketSignal signal,
+            String itemType
+    ) {
+        long now = System.nanoTime();
+        OffhandSwapTimingTracker.Outcome outcome;
+        synchronized (state) {
+            outcome = state.tracker.recordSwap(
+                    signal.timestampNanos(), itemType, signal.description());
+            if (!outcome.suspicious()) {
+                return;
+            }
+            if (state.lastAlertNanos > 0L
+                    && now - state.lastAlertNanos < alertCooldownNanos) {
+                return;
+            }
+            state.lastAlertNanos = now;
+        }
+
+        String delays = String.join(", ", outcome.samples());
+        String evidence = "pattern=" + outcome.pattern()
+                + " &7| trigger=" + outcome.triggerReason()
+                + " &7| last-delay="
+                + String.format(java.util.Locale.ROOT, "%.1f", outcome.delayMillis())
+                + "ms &7| samples=[" + delays + "]"
+                + " &7| source=" + signal.description();
+        alerts.recordViolation(player, checkName, evidence);
+    }
+
+    private PlayerState stateFor(Player player) {
+        return players.computeIfAbsent(player.getUniqueId(),
+                ignored -> new PlayerState(requiredSamples, fastDelayMillis,
+                        stableSpreadMillis, maximumCorrelationNanos, evidenceWindowNanos));
+    }
+
+    private boolean isEligible(Player player) {
+        GameMode mode = player.getGameMode();
+        return player.isOnline()
+                && !player.isDead()
+                && mode != GameMode.CREATIVE
+                && mode != GameMode.SPECTATOR;
+    }
+
+    private void reset(Player player) {
+        PlayerState state = players.get(player.getUniqueId());
+        if (state != null) {
+            synchronized (state) {
+                state.clear();
+            }
+        }
+    }
+
+    private static String describeClickedItem(InventoryClickEvent event) {
+        ItemStack cursor = event.getCursor();
+        if (cursor != null && !cursor.getType().isAir()) {
+            return cursor.getType().name();
+        }
+        ItemStack current = event.getCurrentItem();
+        if (current != null && !current.getType().isAir()) {
+            return current.getType().name();
+        }
+        return Material.AIR.name();
+    }
+
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static double bounded(
+            ConfigurationSection config,
+            String path,
+            double fallback,
+            double minimum,
+            double maximum
+    ) {
+        double value = config.getDouble(path, fallback);
+        return Double.isFinite(value)
+                ? Math.max(minimum, Math.min(maximum, value))
+                : fallback;
+    }
+
+    private static long millis(ConfigurationSection config, String path, long fallback) {
+        return Math.max(0L, config.getLong(path, fallback)) * 1_000_000L;
+    }
+
+    private enum SignalType {
+        OFFHAND_KEY,
+        WINDOW_CLICK
+    }
+
+    private static final class PlayerState {
+        private final OffhandSwapTimingTracker tracker;
+        private final Deque<PacketSignal> signals = new ArrayDeque<>();
+        private long lastHeldChangeNanos;
+        private int lastHeldSlot = -1;
+        private long lastAlertNanos;
+
+        private PlayerState(
+                int requiredSamples,
+                double fastDelayMillis,
+                double stableSpreadMillis,
+                long maximumCorrelationNanos,
+                long evidenceWindowNanos
+        ) {
+            this.tracker = new OffhandSwapTimingTracker(
+                    requiredSamples,
+                    fastDelayMillis,
+                    stableSpreadMillis,
+                    maximumCorrelationNanos,
+                    evidenceWindowNanos
+            );
+        }
+
+        private void addSignal(PacketSignal signal) {
+            signals.addLast(signal);
+            while (signals.size() > 24) {
+                signals.removeFirst();
+            }
+        }
+
+        private PacketSignal consumeSignal(
+                SignalType type,
+                long nowNanos,
+                long maximumAgeNanos
+        ) {
+            PacketSignal match = null;
+            var iterator = signals.descendingIterator();
+            while (iterator.hasNext()) {
+                PacketSignal signal = iterator.next();
+                long age = nowNanos - signal.timestampNanos();
+                if (age < 0L || age > maximumAgeNanos) {
+                    continue;
+                }
+                if (signal.type() == type) {
+                    match = signal;
+                    iterator.remove();
+                    break;
+                }
+            }
+            return match;
+        }
+
+        private void clear() {
+            tracker.clear();
+            signals.clear();
+            lastHeldChangeNanos = 0L;
+            lastHeldSlot = -1;
+        }
+    }
+
+    private record PacketSignal(
+            SignalType type,
+            long timestampNanos,
+            String description,
+            int windowId,
+            int slot
+    ) {
+    }
+}
