@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,8 @@ class BaritoneMiningMathTest {
     private static final long MIN_BLOCK_NANOS = 35_000_000L;
     private static final long MAX_BLOCK_NANOS = 8_000_000_000L;
     private static final int MAX_TARGET_STEP = 4;
+    private static final double MIN_STRAIGHT_PATH_RATIO = 0.80;
+    private static final long MAX_STRAIGHT_HANDOFF_NANOS = 75_000_000L;
 
     @Test
     void detectsRepeatedExactQuarterTurnsAndStableMiningIntervals() {
@@ -30,6 +33,24 @@ class BaritoneMiningMathTest {
         );
 
         assertTrue(analyze(cycles).suspicious());
+    }
+
+    @Test
+    void detectsStableStraightLineMiningWithoutQuarterTurns() {
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        long base = 1_000_000_000L;
+        for (int i = 0; i < REQUIRED_BLOCKS; i++) {
+            long started = base + i * 600_000_000L;
+            long completed = started + 550_000_000L;
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD_ID, i, 64, 0, 0.0f, started, completed
+            ));
+        }
+
+        BaritoneMiningMath.Analysis result = analyze(cycles);
+        assertTrue(result.suspicious());
+        assertTrue(result.straightPathRatio() >= MIN_STRAIGHT_PATH_RATIO);
+        assertEquals(0.0, result.quarterTurnRatio());
     }
 
     @Test
@@ -121,7 +142,9 @@ class BaritoneMiningMathTest {
                 MAX_HANDOFF_NANOS,
                 MIN_BLOCK_NANOS,
                 MAX_BLOCK_NANOS,
-                MAX_TARGET_STEP
+                MAX_TARGET_STEP,
+                MIN_STRAIGHT_PATH_RATIO,
+                MAX_STRAIGHT_HANDOFF_NANOS
         );
     }
 
