@@ -9,8 +9,8 @@ import java.util.UUID;
 /**
  * Statistical analysis for uninterrupted, repeated block-mining cycles.
  *
- * A single right-angle turn is never sufficient. The caller only supplies
- * completed cycles that had one start, no abort, and one successful break.
+ * Detects both repeatable right-angle mining routes and highly regular
+ * straight-line mining. A single turn or fast block break is never sufficient.
  */
 final class BaritoneMiningMath {
     private BaritoneMiningMath() {
@@ -25,7 +25,9 @@ final class BaritoneMiningMath {
             long maximumTransitionDelayNanos,
             long minimumBlockDurationNanos,
             long maximumBlockDurationNanos,
-            int maximumTargetStep
+            int maximumTargetStep,
+            double minimumStraightPathRatio,
+            long maximumStraightHandoffNanos
     ) {
         if (cycles == null || requiredBlocks < 3 || cycles.size() < requiredBlocks) {
             return Analysis.insufficient();
@@ -35,6 +37,10 @@ final class BaritoneMiningMath {
         List<Double> startIntervals = new ArrayList<>(requiredBlocks - 1);
         Set<BlockKey> seenBlocks = new HashSet<>();
         int quarterTurns = 0;
+        int stableYawTransitions = 0;
+        int straightContinuations = 0;
+        int directionComparisons = 0;
+        Direction previousDirection = null;
         long transitionDelaySum = 0L;
 
         for (int i = 0; i < window.size(); i++) {
@@ -66,12 +72,22 @@ final class BaritoneMiningMath {
                 return Analysis.invalid(requiredBlocks - 1);
             }
 
-            int blockStep = Math.abs(current.x() - previous.x())
-                    + Math.abs(current.y() - previous.y())
-                    + Math.abs(current.z() - previous.z());
+            int dx = current.x() - previous.x();
+            int dy = current.y() - previous.y();
+            int dz = current.z() - previous.z();
+            int blockStep = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
             if (blockStep < 1 || blockStep > maximumTargetStep) {
                 return Analysis.invalid(requiredBlocks - 1);
             }
+
+            Direction direction = Direction.normalized(dx, dy, dz);
+            if (previousDirection != null) {
+                directionComparisons++;
+                if (previousDirection.equals(direction)) {
+                    straightContinuations++;
+                }
+            }
+            previousDirection = direction;
 
             long handoffDelay = current.startedAtNanos() - previous.completedAtNanos();
             long startInterval = current.startedAtNanos() - previous.startedAtNanos();
@@ -87,18 +103,31 @@ final class BaritoneMiningMath {
             if (Math.abs(yawDelta - 90.0) <= angleToleranceDegrees) {
                 quarterTurns++;
             }
+            if (yawDelta <= angleToleranceDegrees) {
+                stableYawTransitions++;
+            }
         }
 
         int transitions = requiredBlocks - 1;
         double quarterTurnRatio = (double) quarterTurns / transitions;
+        double straightPathRatio = directionComparisons == 0
+                ? 0.0 : (double) straightContinuations / directionComparisons;
+        double stableYawRatio = (double) stableYawTransitions / transitions;
         double intervalCv = coefficientOfVariation(startIntervals);
-        double averageHandoffMillis = transitionDelaySum
-                / (double) transitions / 1_000_000.0;
+        double averageHandoffNanos = transitionDelaySum / (double) transitions;
+        double averageHandoffMillis = averageHandoffNanos / 1_000_000.0;
 
-        boolean suspicious = quarterTurnRatio >= minimumQuarterTurnRatio
-                && intervalCv <= maximumStartIntervalCv;
+        boolean regularTiming = intervalCv <= maximumStartIntervalCv;
+        boolean repeatedTurnPattern = quarterTurnRatio >= minimumQuarterTurnRatio;
+        boolean straightMiningPattern = straightPathRatio >= minimumStraightPathRatio
+                && stableYawRatio >= minimumStraightPathRatio
+                && averageHandoffNanos <= maximumStraightHandoffNanos;
+
+        boolean suspicious = regularTiming
+                && (repeatedTurnPattern || straightMiningPattern);
         return new Analysis(suspicious, quarterTurns, transitions,
-                quarterTurnRatio, intervalCv, averageHandoffMillis);
+                quarterTurnRatio, straightPathRatio, stableYawRatio,
+                intervalCv, averageHandoffMillis);
     }
 
     static double wrapDegrees(double angle) {
@@ -149,19 +178,40 @@ final class BaritoneMiningMath {
             int quarterTurns,
             int transitions,
             double quarterTurnRatio,
+            double straightPathRatio,
+            double stableYawRatio,
             double startIntervalCv,
             double averageHandoffMillis
     ) {
         private static Analysis insufficient() {
-            return new Analysis(false, 0, 0, 0.0, 0.0, 0.0);
+            return new Analysis(false, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
 
         private static Analysis invalid(int transitions) {
-            return new Analysis(false, 0, Math.max(0, transitions), 0.0,
+            return new Analysis(false, 0, Math.max(0, transitions),
+                    0.0, 0.0, 0.0,
                     Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
         }
     }
 
     private record BlockKey(UUID worldId, int x, int y, int z) {
+    }
+
+    private record Direction(int x, int y, int z) {
+        private static Direction normalized(int x, int y, int z) {
+            int divisor = gcd(Math.abs(x), gcd(Math.abs(y), Math.abs(z)));
+            return new Direction(x / divisor, y / divisor, z / divisor);
+        }
+
+        private static int gcd(int first, int second) {
+            int a = first;
+            int b = second;
+            while (b != 0) {
+                int remainder = a % b;
+                a = b;
+                b = remainder;
+            }
+            return Math.max(1, a);
+        }
     }
 }

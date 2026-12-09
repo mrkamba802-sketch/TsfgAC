@@ -33,6 +33,21 @@ class BaritoneMiningMathTest {
     }
 
     @Test
+    void ignoresStraightMiningWhenTheTargetHandoffIsNotFast() {
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        long base = 1_000_000_000L;
+        for (int i = 0; i < REQUIRED_BLOCKS; i++) {
+            long started = base + i * 600_000_000L;
+            long completed = started + 500_000_000L;
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD_ID, i, 64, 0, 0.0f, started, completed
+            ));
+        }
+
+        assertFalse(analyze(cycles).suspicious());
+    }
+
+    @Test
     void ignoresNormalLookingTurnsThatAreNotRepeatedQuarterTurns() {
         List<BaritoneMiningMath.Cycle> cycles = cycles(
                 new long[]{600, 600, 600, 600, 600, 600, 600},

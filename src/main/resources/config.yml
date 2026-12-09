@@ -218,10 +218,17 @@ checks:
     minimum-quarter-turn-ratio: 0.90
     maximum-start-interval-cv: 0.08
     maximum-transition-delay-ms: 180
+    # Also recognise a repeated straight mining line (same block direction
+    # and nearly unchanged yaw) when its handoffs are consistently very short.
+    minimum-straight-path-ratio: 0.80
+    maximum-straight-handoff-average-ms: 75
     minimum-block-duration-ms: 35
     maximum-block-duration-ms: 8000
     maximum-target-step: 4
     evidence-window-ms: 20000
+    # A confirmed sequence cancels the triggering break and temporarily blocks
+    # further block breaking and placing.
+    suspicion-cancel-duration-ms: 3000
     alert-cooldown-ms: 6000
 
   offhand-swap:
