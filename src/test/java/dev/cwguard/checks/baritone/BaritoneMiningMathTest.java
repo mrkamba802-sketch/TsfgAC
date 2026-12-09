@@ -110,7 +110,7 @@ class BaritoneMiningMathTest {
                 start += intervals[i - 1] * 1_000_000L;
             }
             cycles.add(new BaritoneMiningMath.Cycle(
-                    WORLD, i, 64, 0, yaw,
+                    WORLD, i, 64, 0, i * yaw,
                     start, start + durationMillis * 1_000_000L
             ));
         }
