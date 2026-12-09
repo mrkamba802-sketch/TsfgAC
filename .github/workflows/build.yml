@@ -28,7 +28,7 @@ jobs:
       - name: Run unit tests and package
         run: mvn --batch-mode --no-transfer-progress clean verify
 
-      - name: Stage distributable JARs
+      - name: Stage plugin JAR and source ZIP
         if: matrix.java == 21
         shell: bash
         run: |
@@ -37,17 +37,50 @@ jobs:
           test -n "$VERSION"
           mkdir -p dist
           cp "target/CWguard-${VERSION}.jar" dist/
-          SOURCE_JAR="$(find target -maxdepth 1 -type f -name "*-${VERSION}-sources.jar" -print -quit)"
-          test -n "$SOURCE_JAR"
-          cp "$SOURCE_JAR" "dist/CWguard-${VERSION}-sources.jar"
+          rm -f dist/CWguard-*-sources.jar dist/CWguard-*-sources.zip
+          python3 - "${VERSION}" <<'PY'
+          from pathlib import Path
+          import sys
+          import zipfile
+
+          version = sys.argv[1]
+          prefix = f"CWguard-{version}"
+          output = Path("dist") / f"{prefix}-sources.zip"
+          included_paths = [
+              Path("src"),
+              Path("pom.xml"),
+              Path("README.md"),
+              Path(".gitignore"),
+              Path("docs"),
+              Path(".github"),
+          ]
+
+          with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+              for item in included_paths:
+                  if item.is_file():
+                      archive.write(item, (Path(prefix) / item).as_posix())
+                  elif item.is_dir():
+                      for source in sorted(item.rglob("*")):
+                          if source.is_file():
+                              archive.write(source, (Path(prefix) / source).as_posix())
+          PY
+          # Keep exactly one installable JAR and one source ZIP in dist/.
+          find dist -maxdepth 1 -type f \
+            ! -name "CWguard-${VERSION}.jar" \
+            ! -name "CWguard-${VERSION}-sources.zip" \
+            -delete
+          test -s "dist/CWguard-${VERSION}.jar"
+          test -s "dist/CWguard-${VERSION}-sources.zip"
           ls -lh dist/
 
-      - name: Upload CWguard JAR and sources
+      - name: Upload CWguard JAR and source ZIP
         if: matrix.java == 21
         uses: actions/upload-artifact@v4
         with:
           name: CWguard-Distribution
-          path: dist/*.jar
+          path: |
+            dist/CWguard-*.jar
+            dist/CWguard-*-sources.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -55,5 +88,5 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/work/movement-foundation' && matrix.java == 21
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
-          commit_message: "Publish CWguard JAR and source archive"
-          file_pattern: dist/*.jar
+          commit_message: "Publish CWguard plugin JAR and source ZIP"
+          file_pattern: dist/

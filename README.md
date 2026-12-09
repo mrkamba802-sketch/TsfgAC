@@ -40,12 +40,12 @@ The plugin JAR is created under `target/CWguard-1.0.0.jar`.
 
 ## Downloads
 
-The repository keeps the built plugin and a separate Java source archive in `dist/`:
+The repository keeps exactly two distributable files in `dist/`:
 
-- [CWguard plugin JAR](dist/CWguard-1.0.0.jar)
-- [CWguard Java sources JAR](dist/CWguard-1.0.0-sources.jar)
+- [CWguard plugin JAR](dist/CWguard-1.0.0.jar) — ready to install on the server.
+- [CWguard source ZIP](dist/CWguard-1.0.0-sources.zip) — complete editable project sources, tests, resources, Maven configuration, documentation, and CI workflow.
 
-The full editable project source (including Maven configuration, resources, and tests) remains in `src/`. On successful pushes to `work/movement-foundation`, GitHub Actions refreshes the distributable files automatically after the Java 21/25 verification matrix passes.
+On successful pushes to `work/movement-foundation`, GitHub Actions refreshes both files automatically after the Java 21/25 verification matrix passes.
 
 ## Installation
 
