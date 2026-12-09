@@ -5,7 +5,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   verify:
@@ -28,11 +28,32 @@ jobs:
       - name: Run unit tests and package
         run: mvn --batch-mode --no-transfer-progress clean verify
 
-      - name: Upload CWguard JAR
+      - name: Stage distributable JARs
+        if: matrix.java == 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 -o '<version>[^<]*</version>' pom.xml | cut -d '>' -f 2 | cut -d '<' -f 1)"
+          test -n "$VERSION"
+          mkdir -p dist
+          cp "target/CWguard-${VERSION}.jar" dist/
+          SOURCE_JAR="$(find target -maxdepth 1 -type f -name "*-${VERSION}-sources.jar" -print -quit)"
+          test -n "$SOURCE_JAR"
+          cp "$SOURCE_JAR" "dist/CWguard-${VERSION}-sources.jar"
+          ls -lh dist/
+
+      - name: Upload CWguard JAR and sources
         if: matrix.java == 21
         uses: actions/upload-artifact@v4
         with:
-          name: CWguard-JAR
-          path: target/CWguard-*.jar
+          name: CWguard-Distribution
+          path: dist/*.jar
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
+      - name: Commit distributable files to the repository
+        if: github.event_name == 'push' && github.ref == 'refs/heads/work/movement-foundation' && matrix.java == 21
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Publish CWguard JAR and source archive"
+          file_pattern: dist/*.jar
