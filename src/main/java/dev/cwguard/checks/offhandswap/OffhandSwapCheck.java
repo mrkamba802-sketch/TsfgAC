@@ -266,7 +266,8 @@ public final class OffhandSwapCheck implements PacketCheck {
         }
         PlayerState state = players.computeIfAbsent(playerId,
                 ignored -> new PlayerState(requiredSamples, fastDelayMillis,
-                        stableSpreadMillis, maximumCorrelationNanos, evidenceWindowNanos));
+                        stableSpreadMillis, maximumPatternDelayNanos,
+                        maximumCorrelationNanos, evidenceWindowNanos));
         state.lastSeenNanos = now;
         return state;
     }
@@ -314,6 +315,7 @@ public final class OffhandSwapCheck implements PacketCheck {
                 int requiredSamples,
                 double fastDelayMillis,
                 double stableSpreadMillis,
+                long maximumPatternDelayNanos,
                 long maximumCorrelationNanos,
                 long evidenceWindowNanos
         ) {
