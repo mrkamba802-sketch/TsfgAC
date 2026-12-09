@@ -2,6 +2,7 @@ package dev.cwguard;
 
 import dev.cwguard.alerts.AlertManager;
 import dev.cwguard.checks.airstuck.AirStuckCheck;
+import dev.cwguard.checks.baritone.BaritoneMiningCheck;
 import dev.cwguard.checks.fakehit.FakeHitCheck;
 import dev.cwguard.checks.aima.AimACheck;
 import dev.cwguard.checks.aimb.AimBCheck;
@@ -48,6 +49,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private AirStuckCheck airStuckCheck;
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
+    private BaritoneMiningCheck baritoneMiningCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
@@ -198,6 +200,39 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (checksConfig == null) {
             checksConfig = getConfig().createSection("checks");
         }
+        ConfigurationSection baritoneConfig = checksConfig.getConfigurationSection("baritone");
+        boolean baritoneConfigChanged = baritoneConfig == null;
+        if (baritoneConfig == null) {
+            baritoneConfig = checksConfig.createSection("baritone");
+        }
+        Object[][] baritoneDefaults = {
+            {"enabled", true},
+            {"check-name", "Baritone / AutoMine"},
+            {"required-blocks", 7},
+            {"angle-tolerance-degrees", 3.0},
+            {"minimum-quarter-turn-ratio", 0.90},
+            {"maximum-start-interval-cv", 0.08},
+            {"maximum-target-step", 4},
+            {"maximum-transition-delay-ms", 180},
+            {"minimum-block-duration-ms", 35},
+            {"maximum-block-duration-ms", 8000},
+            {"evidence-window-ms", 20000},
+            {"alert-cooldown-ms", 6000}
+        };
+        for (Object[] setting : baritoneDefaults) {
+            String key = (String) setting[0];
+            if (!baritoneConfig.contains(key)) {
+                baritoneConfig.set(key, setting[1]);
+                baritoneConfigChanged = true;
+            }
+        }
+        if (baritoneConfigChanged) {
+            saveConfig();
+        }
+        if (baritoneConfig.getBoolean("enabled", true)) {
+            baritoneMiningCheck = new BaritoneMiningCheck(this, baritoneConfig, alertManager);
+        }
+
         ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
         if (wallHitConfig == null) {
             wallHitConfig = checksConfig.createSection("wall-hit");
@@ -708,6 +743,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (noWebCheck != null) {
             getServer().getPluginManager().registerEvents(noWebCheck, this);
             getLogger().info("NoWeb movement check enabled.");
+        }
+
+        if (baritoneMiningCheck != null) {
+            getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
+            getLogger().info("Baritone / AutoMine mining-pattern check enabled (alert-only).");
         }
 
         if (noSlowCheck != null) {
@@ -1311,6 +1351,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (noWebCheck != null) {
             noWebCheck.clear();
         }
+        if (baritoneMiningCheck != null) {
+            baritoneMiningCheck.clear();
+        }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
         }
@@ -1355,6 +1398,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         airStuckCheck = null;
         noFallCheck = null;
         noWebCheck = null;
+        baritoneMiningCheck = null;
         noSlowCheck = null;
         wallHitCheck = null;
         reachCheck = null;

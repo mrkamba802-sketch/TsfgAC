@@ -3,7 +3,7 @@ version: ${project.version}
 main: dev.cwguard.CWguardPlugin
 api-version: '1.21'
 author: ClacyWorld
-description: CWguard anti-cheat for Paper and compatible servers
+description: CWguard anti-cheat with movement, combat, and mining-pattern checks
 depend:
   - packetevents
 
