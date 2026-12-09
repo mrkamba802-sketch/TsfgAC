@@ -202,14 +202,24 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (checksConfig == null) {
             checksConfig = getConfig().createSection("checks");
         }
-        ConfigurationSection baritoneConfig = checksConfig.getConfigurationSection("baritone");
+        ConfigurationSection legacyBaritoneConfig = checksConfig.getConfigurationSection("baritone");
+        ConfigurationSection baritoneConfig = checksConfig.getConfigurationSection("baritone-a");
         boolean baritoneConfigChanged = baritoneConfig == null;
         if (baritoneConfig == null) {
-            baritoneConfig = checksConfig.createSection("baritone");
+            baritoneConfig = checksConfig.createSection("baritone-a");
+        }
+        if (legacyBaritoneConfig != null) {
+            for (String key : legacyBaritoneConfig.getKeys(false)) {
+                if (!baritoneConfig.contains(key)) {
+                    baritoneConfig.set(key, legacyBaritoneConfig.get(key));
+                }
+            }
+            checksConfig.set("baritone", null);
+            baritoneConfigChanged = true;
         }
         Object[][] baritoneDefaults = {
             {"enabled", true},
-            {"check-name", "Baritone / AutoMine"},
+            {"check-name", "Baritone-A"},
             {"required-blocks", 4},
             {"maximum-start-interval-cv", 0.20},
             {"minimum-straight-path-ratio", 0.67},
@@ -840,7 +850,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             }
             if (baritoneMiningCheck != null) {
                 packetCheckManager.registerCheck(baritoneMiningCheck);
-                getLogger().info("Baritone / AutoMine PacketEvents check enabled.");
+                getLogger().info("Baritone-A PacketEvents check enabled.");
             }
             if (offhandSwapCheck != null) {
                 packetCheckManager.registerCheck(offhandSwapCheck);
@@ -887,7 +897,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (baritoneMiningCheck != null) {
             getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
-            getLogger().info("Baritone / AutoMine PacketEvents mining-pattern check enabled.");
+            getLogger().info("Baritone-A PacketEvents mining-pattern check enabled.");
         }
 
         if (noSlowCheck != null) {

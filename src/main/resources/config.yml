@@ -206,13 +206,15 @@ checks:
     debug:
       enabled: false
 
-  baritone:
+  baritone-a:
     enabled: true
-    check-name: "Baritone / AutoMine"
+    check-name: "Baritone-A"
 
     # PacketEvents START/ABORT/STOP digging sequences are analysed directly.
-    # Four completed targets plus regular cadence and a repeated route pattern
-    # are required; aborts do not erase already completed packet evidence.
+    # Four completed targets plus regular cadence and a repeated horizontal
+    # route pattern are required. Purely vertical / mostly vertical shafts are
+    # excluded so ordinary downward mining does not create a false positive.
+    # Aborts do not erase already completed packet evidence.
     required-blocks: 4
     maximum-start-interval-cv: 0.20
     minimum-straight-path-ratio: 0.67

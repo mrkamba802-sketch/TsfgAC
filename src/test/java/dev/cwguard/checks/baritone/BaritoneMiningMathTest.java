@@ -38,6 +38,39 @@ class BaritoneMiningMathTest {
     }
 
     @Test
+    void ignoresRegularStraightDownMining() {
+        long base = 1_000_000_000L;
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            long start = base + i * 350_000_000L;
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD, 0, 64 - i, 0, 0.0f,
+                    start, start + 250_000_000L
+            ));
+        }
+
+        assertFalse(analyze(cycles).suspicious());
+    }
+
+    @Test
+    void ignoresPredominantlyVerticalMiningWithOneHorizontalOffset() {
+        long base = 1_000_000_000L;
+        int[][] coordinates = {
+                {0, 64, 0}, {0, 63, 0}, {0, 62, 0}, {1, 61, 0}
+        };
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        for (int i = 0; i < coordinates.length; i++) {
+            long start = base + i * 350_000_000L;
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD, coordinates[i][0], coordinates[i][1], coordinates[i][2],
+                    0.0f, start, start + 250_000_000L
+            ));
+        }
+
+        assertFalse(analyze(cycles).suspicious());
+    }
+
+    @Test
     void ignoresIrregularStraightMiningCadence() {
         long base = 1_000_000_000L;
         long[] intervals = {180, 950, 240};

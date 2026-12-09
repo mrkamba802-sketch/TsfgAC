@@ -9,8 +9,9 @@ import java.util.UUID;
 /**
  * Packet-only statistics for repeated mining routes.
  *
- * The detector requires both a repeatable packet cadence and a spatial / yaw
- * pattern. A fast break or a right-angle turn by itself is not evidence.
+ * The detector requires repeatable cadence and a horizontally dominant
+ * spatial / yaw pattern. Vertical shafts and predominantly vertical routes
+ * are deliberately excluded because ordinary downward mining is common.
  */
 final class BaritoneMiningMath {
     private BaritoneMiningMath() {
@@ -38,6 +39,9 @@ final class BaritoneMiningMath {
         int directionComparisons = 0;
         int stableYawTransitions = 0;
         int quarterTurns = 0;
+        int horizontalTransitions = 0;
+        int horizontalStepDistance = 0;
+        int verticalStepDistance = 0;
         long handoffSum = 0L;
         long cycleIntervalSum = 0L;
         Direction previousDirection = null;
@@ -79,10 +83,18 @@ final class BaritoneMiningMath {
             int dx = current.x() - previous.x();
             int dy = current.y() - previous.y();
             int dz = current.z() - previous.z();
-            int step = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+            int horizontalStep = Math.abs(dx) + Math.abs(dz);
+            int verticalStep = Math.abs(dy);
+            int step = horizontalStep + verticalStep;
             if (step < 1 || step > maximumTargetStep) {
                 return Analysis.invalid(requiredBlocks - 1);
             }
+
+            if (horizontalStep > 0) {
+                horizontalTransitions++;
+            }
+            horizontalStepDistance += horizontalStep;
+            verticalStepDistance += verticalStep;
 
             Direction direction = Direction.normalized(dx, dy, dz);
             if (previousDirection != null) {
@@ -113,9 +125,15 @@ final class BaritoneMiningMath {
 
         boolean regularCadence = timingCv <= maximumStartIntervalCv;
         boolean fastEnough = averageCycleMillis * 1_000_000.0 <= maximumAverageCycleNanos;
-        boolean straightRoute = straightRatio >= minimumStraightPathRatio
+        int minimumHorizontalTransitions = Math.max(2,
+                (int) Math.ceil(transitions * 0.67));
+        boolean horizontalRoute = horizontalTransitions >= minimumHorizontalTransitions
+                && horizontalStepDistance > verticalStepDistance;
+        boolean straightRoute = horizontalRoute
+                && straightRatio >= minimumStraightPathRatio
                 && stableYawRatio >= minimumStableYawRatio;
-        boolean repeatedTurnRoute = quarterTurnRatio >= minimumQuarterTurnRatio;
+        boolean repeatedTurnRoute = horizontalRoute
+                && quarterTurnRatio >= minimumQuarterTurnRatio;
 
         boolean suspicious = regularCadence && fastEnough
                 && (straightRoute || repeatedTurnRoute);

@@ -27,7 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Baritone detector driven by incoming PacketEvents packets only.
+ * Baritone-A detector driven by incoming PacketEvents packets only.
  *
  * It correlates START/ABORT/STOP digging actions with rotation packets, but
  * does not depend on Bukkit BlockDamageEvent or BlockBreakEvent. ABORT packets
@@ -65,7 +65,7 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
     ) {
         this.plugin = plugin;
         this.alerts = alerts;
-        this.checkName = config.getString("check-name", "Baritone / AutoMine");
+        this.checkName = config.getString("check-name", "Baritone-A");
         this.requiredBlocks = clamp(config.getInt("required-blocks", 4), 4, 12);
         this.maximumStartIntervalCv = bounded(
                 config, "maximum-start-interval-cv", 0.20, 0.03, 0.60);
