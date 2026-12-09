@@ -36,6 +36,40 @@ class BaritoneMiningMathTest {
     }
 
     @Test
+    void detectsFourFastStraightBreaksForQuickBaritoneResponse() {
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        long base = 1_000_000_000L;
+        for (int i = 0; i < 4; i++) {
+            long started = base + i * 300_000_000L;
+            long completed = started + 1_000_000L;
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD_ID, i, 64, 0, 0.0f, started, completed
+            ));
+        }
+
+        BaritoneMiningMath.Analysis result = analyze(cycles, 4);
+        assertTrue(result.suspicious());
+        assertTrue(result.straightPathRatio() >= 0.67);
+    }
+
+    @Test
+    void doesNotFlagFourStraightBreaksWithHighlyIrregularTiming() {
+        List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
+        long base = 1_000_000_000L;
+        long[] intervals = {200L, 900L, 250L};
+        for (int i = 0; i < 4; i++) {
+            if (i > 0) {
+                base += intervals[i - 1] * 1_000_000L;
+            }
+            cycles.add(new BaritoneMiningMath.Cycle(
+                    WORLD_ID, i, 64, 0, 0.0f, base, base + 1_000_000L
+            ));
+        }
+
+        assertFalse(analyze(cycles, 4).suspicious());
+    }
+
+    @Test
     void detectsStableStraightLineMiningWithoutQuarterTurns() {
         List<BaritoneMiningMath.Cycle> cycles = new ArrayList<>();
         long base = 1_000_000_000L;
@@ -133,9 +167,16 @@ class BaritoneMiningMathTest {
     private static BaritoneMiningMath.Analysis analyze(
             List<BaritoneMiningMath.Cycle> cycles
     ) {
+        return analyze(cycles, REQUIRED_BLOCKS);
+    }
+
+    private static BaritoneMiningMath.Analysis analyze(
+            List<BaritoneMiningMath.Cycle> cycles,
+            int requiredBlocks
+    ) {
         return BaritoneMiningMath.analyze(
                 cycles,
-                REQUIRED_BLOCKS,
+                requiredBlocks,
                 ANGLE_TOLERANCE,
                 MIN_TURN_RATIO,
                 MAX_INTERVAL_CV,

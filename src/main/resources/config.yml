@@ -213,16 +213,19 @@ checks:
     # PacketEvents START_DIGGING / FINISHED_DIGGING must be paired with a
     # successful server BlockBreakEvent. ABORT, extra STARTs and tool changes
     # discard the current sequence.
-    required-blocks: 7
+    # Four confirmed breaks are enough to assess a repeated automated route.
+    required-blocks: 4
     angle-tolerance-degrees: 3.0
     minimum-quarter-turn-ratio: 0.90
-    maximum-start-interval-cv: 0.08
-    maximum-transition-delay-ms: 180
+    maximum-start-interval-cv: 0.14
+    maximum-transition-delay-ms: 600
     # Also recognise a repeated straight mining line (same block direction
-    # and nearly unchanged yaw) when its handoffs are consistently very short.
-    minimum-straight-path-ratio: 0.80
-    maximum-straight-handoff-average-ms: 75
-    minimum-block-duration-ms: 35
+    # and nearly unchanged yaw) with consistent break timing.
+    minimum-straight-path-ratio: 0.67
+    maximum-straight-handoff-average-ms: 400
+    # Instant breaks are valid samples; the server's BlockBreakEvent is used
+    # as a fallback when a client packet pair is missing.
+    minimum-block-duration-ms: 0
     maximum-block-duration-ms: 8000
     maximum-target-step: 4
     evidence-window-ms: 20000

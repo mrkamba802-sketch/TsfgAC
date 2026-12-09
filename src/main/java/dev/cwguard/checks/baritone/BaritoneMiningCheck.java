@@ -14,6 +14,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -70,24 +71,24 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
         this.plugin = plugin;
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "Baritone / AutoMine");
-        this.requiredBlocks = clamp(config.getInt("required-blocks", 7), 5, 12);
+        this.requiredBlocks = clamp(config.getInt("required-blocks", 4), 3, 12);
         this.angleToleranceDegrees = bounded(
                 config, "angle-tolerance-degrees", 3.0, 0.5, 15.0);
         this.minimumQuarterTurnRatio = bounded(
                 config, "minimum-quarter-turn-ratio", 0.90, 0.5, 1.0);
         this.maximumStartIntervalCv = bounded(
-                config, "maximum-start-interval-cv", 0.08, 0.01, 0.50);
+                config, "maximum-start-interval-cv", 0.14, 0.01, 0.50);
         this.minimumStraightPathRatio = bounded(
-                config, "minimum-straight-path-ratio", 0.80, 0.50, 1.0);
+                config, "minimum-straight-path-ratio", 0.67, 0.50, 1.0);
         this.maximumTargetStep = clamp(config.getInt("maximum-target-step", 4), 1, 12);
         this.maximumTransitionDelayNanos = millis(
-                config, "maximum-transition-delay-ms", 180L);
+                config, "maximum-transition-delay-ms", 600L);
         this.maximumStraightHandoffNanos = millis(
-                config, "maximum-straight-handoff-average-ms", 75L);
+                config, "maximum-straight-handoff-average-ms", 400L);
         this.suspicionCancelDurationNanos = millis(
                 config, "suspicion-cancel-duration-ms", 3000L);
         this.minimumBlockDurationNanos = millis(
-                config, "minimum-block-duration-ms", 35L);
+                config, "minimum-block-duration-ms", 0L);
         this.maximumBlockDurationNanos = millis(
                 config, "maximum-block-duration-ms", 8000L);
         this.evidenceWindowNanos = millis(
@@ -160,25 +161,25 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
             }
 
             if ("START_DIGGING".equals(action)) {
-                // A new start before the preceding attempt finished is an
-                // interruption. Completed packets are retained until their
-                // matching Bukkit BlockBreakEvents arrive on the server thread.
-                if (state.pending != null) {
-                    state.resetEvidence();
+                // Keep completed evidence when Baritone aborts one target and
+                // immediately starts another. An abort is not a reason to
+                // forget the already confirmed blocks.
+                if (state.pending != null && !state.pending.matches(x, y, z)) {
+                    state.pending = null;
                 }
                 state.pending = new PendingBlock(
                         x, y, z, state.hasRotation ? state.lastYaw : 0.0f, now
                 );
             } else if ("CANCELLED_DIGGING".equals(action)) {
                 if (state.pending != null && state.pending.matches(x, y, z)) {
-                    state.resetEvidence();
-                } else {
-                    state.resetEvidence();
+                    state.pending = null;
                 }
             } else if ("FINISHED_DIGGING".equals(action)) {
                 PendingBlock pending = state.pending;
                 if (pending == null || !pending.matches(x, y, z)) {
-                    state.resetEvidence();
+                    // Some clients/plugins produce a valid server break without
+                    // a matching START packet. BlockDamageEvent/BlockBreakEvent
+                    // provide the fallback confirmation on the Bukkit thread.
                     return;
                 }
 
@@ -186,7 +187,6 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 state.pending = null;
                 if (duration < minimumBlockDurationNanos
                         || duration > maximumBlockDurationNanos) {
-                    state.resetEvidence();
                     return;
                 }
 
@@ -202,26 +202,59 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
     }
 
     /**
-     * Confirms a client FINISHED_DIGGING packet with the server's actual
-     * successful break event. A client stop packet alone never counts as a
-     * mined block.
+     * Server-side fallback for mining starts. Bukkit sees a real block-damage
+     * attempt even when a client packet sequence cannot be paired reliably.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockDamage(BlockDamageEvent event) {
+        Player player = event.getPlayer();
+        if (!isEligible(player)) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        MiningState state = states.computeIfAbsent(
+                player.getUniqueId(), ignored -> new MiningState());
+        synchronized (state) {
+            if (now < state.cancelUntilNanos) {
+                event.setCancelled(true);
+                return;
+            }
+
+            var block = event.getBlock();
+            if (state.pending == null || !state.pending.matches(
+                    block.getX(), block.getY(), block.getZ())) {
+                state.pending = new PendingBlock(
+                        block.getX(), block.getY(), block.getZ(),
+                        state.hasRotation ? state.lastYaw : player.getLocation().getYaw(),
+                        now
+                );
+            }
+        }
+    }
+
+    /**
+     * The server's successful BlockBreakEvent is authoritative. PacketEvents
+     * contributes precise start/finish times when available; BlockDamageEvent
+     * is the fallback, and a break-event-only sample is retained as a last
+     * resort so an unmatched packet cannot silently disable this check.
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
-        MiningState state = states.get(player.getUniqueId());
-        if (state == null) {
-            return;
-        }
-
         if (!isEligible(player)) {
-            synchronized (state) {
-                state.resetEvidence();
+            MiningState existing = states.get(player.getUniqueId());
+            if (existing != null) {
+                synchronized (existing) {
+                    existing.resetEvidence();
+                }
             }
             return;
         }
 
         long now = System.nanoTime();
+        MiningState state = states.computeIfAbsent(
+                player.getUniqueId(), ignored -> new MiningState());
         CompletedPacket completed;
         synchronized (state) {
             if (now < state.cancelUntilNanos) {
@@ -234,7 +267,6 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                     && now - state.completedPackets.peekFirst().completedAtNanos()
                     > MAX_UNCONFIRMED_BREAK_NANOS) {
                 state.completedPackets.removeFirst();
-                state.cycles.clear();
             }
 
             completed = null;
@@ -248,16 +280,36 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 }
             }
 
+            if (state.pending != null && state.pending.matches(
+                    event.getBlock().getX(), event.getBlock().getY(), event.getBlock().getZ())) {
+                if (completed == null) {
+                    completed = new CompletedPacket(
+                            state.pending.x(), state.pending.y(), state.pending.z(),
+                            state.pending.yaw(), state.pending.startedAtNanos(), now
+                    );
+                }
+                state.pending = null;
+            }
+
+            // Last-resort server event-only fallback. This intentionally uses
+            // a tiny synthetic block duration; the interval between confirmed
+            // BlockBreakEvents remains the timing signal used by the analyser.
             if (completed == null) {
-                state.resetEvidence();
-                return;
+                long syntheticStart = Math.max(1L, now - 1_000_000L);
+                completed = new CompletedPacket(
+                        event.getBlock().getX(),
+                        event.getBlock().getY(),
+                        event.getBlock().getZ(),
+                        state.hasRotation ? state.lastYaw : player.getLocation().getYaw(),
+                        syntheticStart,
+                        now
+                );
             }
 
             long blockDuration = completed.completedAtNanos()
                     - completed.startedAtNanos();
             if (blockDuration < minimumBlockDurationNanos
                     || blockDuration > maximumBlockDurationNanos) {
-                state.resetEvidence();
                 return;
             }
 
@@ -275,8 +327,7 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 state.cycles.removeFirst();
             }
             while (!state.cycles.isEmpty()
-                    && completed.completedAtNanos()
-                    - state.cycles.peekFirst().startedAtNanos() > evidenceWindowNanos) {
+                    && now - state.cycles.peekFirst().completedAtNanos() > evidenceWindowNanos) {
                 state.cycles.removeFirst();
             }
 
@@ -303,7 +354,7 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
             }
 
             if (state.lastAlertNanos == 0L
-                    || completed.completedAtNanos() - state.lastAlertNanos >= alertCooldownNanos) {
+                    || now - state.lastAlertNanos >= alertCooldownNanos) {
                 String evidence = "blocks=" + requiredBlocks
                         + " &7| 90° turns=" + analysis.quarterTurns()
                         + "/" + analysis.transitions()
@@ -317,7 +368,7 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                         + String.format(java.util.Locale.ROOT, "%.0f",
                         analysis.averageHandoffMillis()) + "ms";
                 alerts.recordViolation(player, checkName, evidence);
-                state.lastAlertNanos = completed.completedAtNanos();
+                state.lastAlertNanos = now;
 
                 if (plugin.getConfig().getBoolean("general.debug", false)) {
                     plugin.getLogger().info("[CWguard debug] " + player.getName()
@@ -325,8 +376,8 @@ public final class BaritoneMiningCheck implements PacketCheck, Listener {
                 }
             }
 
-            // Cancel the block that completed the suspicious series and place
-            // a short action lock on further mining and block placement.
+            // Cancel the current break and lock both digging and placement for
+            // a short window; the alert cooldown does not affect enforcement.
             event.setCancelled(true);
             state.cancelUntilNanos = now + suspicionCancelDurationNanos;
             state.pending = null;

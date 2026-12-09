@@ -199,19 +199,22 @@ final class BaritoneMiningMath {
 
     private record Direction(int x, int y, int z) {
         private static Direction normalized(int x, int y, int z) {
-            int divisor = gcd(Math.abs(x), gcd(Math.abs(y), Math.abs(z)));
+            int divisor = gcd(gcd(Math.abs(x), Math.abs(y)), Math.abs(z));
+            if (divisor == 0) {
+                divisor = 1;
+            }
             return new Direction(x / divisor, y / divisor, z / divisor);
         }
 
         private static int gcd(int first, int second) {
-            int a = first;
-            int b = second;
+            int a = Math.abs(first);
+            int b = Math.abs(second);
             while (b != 0) {
                 int remainder = a % b;
                 a = b;
                 b = remainder;
             }
-            return Math.max(1, a);
+            return a;
         }
     }
 }

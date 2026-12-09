@@ -789,7 +789,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         if (baritoneMiningCheck != null) {
             getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
-            getLogger().info("Baritone / AutoMine PacketEvents mining-pattern check enabled (alert-only).");
+            getLogger().info("Baritone / AutoMine enabled (rapid mining detection with block break/place cancellation).");
         }
 
         if (offhandSwapCheck != null) {

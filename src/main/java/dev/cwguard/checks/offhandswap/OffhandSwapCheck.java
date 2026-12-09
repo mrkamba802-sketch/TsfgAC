@@ -19,6 +19,7 @@ import org.bukkit.event.entity.EntityResurrectEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
@@ -41,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * All item types are evaluated; one quick manual swap never flags a player.
  */
 public final class OffhandSwapCheck implements PacketCheck, Listener {
+    private final JavaPlugin plugin;
     private final AlertManager alerts;
     private final String checkName;
     private final double fastDelayMillis;
@@ -59,6 +61,7 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             ConfigurationSection config,
             AlertManager alerts
     ) {
+        this.plugin = plugin;
         this.alerts = alerts;
         this.checkName = config.getString("check-name", "OffhandSwap");
         this.fastDelayMillis = bounded(config, "fast-delay-ms", 80.0, 20.0, 250.0);
@@ -106,12 +109,11 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
                     new WrapperPlayClientPlayerDigging(event);
             if (digging.getAction() != null
                     && "SWAP_ITEM_WITH_OFFHAND".equals(digging.getAction().name())) {
-                synchronized (state) {
-                    state.addSignal(new PacketSignal(
-                            SignalType.OFFHAND_KEY, now,
-                            "PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND", -1, -1
-                    ));
-                }
+                PacketSignal signal = new PacketSignal(
+                        SignalType.OFFHAND_KEY, now,
+                        "PLAYER_DIGGING/SWAP_ITEM_WITH_OFFHAND", -1, -1, false
+                );
+                processPacketSwap(playerId, state, signal, "UNKNOWN", event);
             }
             return;
         }
@@ -119,22 +121,32 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         if (event.getPacketType() == PacketType.Play.Client.CLICK_WINDOW) {
             WrapperPlayClientClickWindow click =
                     new WrapperPlayClientClickWindow(event);
-            synchronized (state) {
-                boolean heldRecently = state.lastHeldChangeNanos > 0L
-                        && now >= state.lastHeldChangeNanos
-                        && now - state.lastHeldChangeNanos <= 300_000_000L;
-                String description = "CLICK_WINDOW"
-                        + (heldRecently
-                        ? "+HELD_ITEM_CHANGE(slot=" + state.lastHeldSlot + ")"
-                        : "")
-                        + "(window=" + click.getWindowId()
-                        + ",slot=" + click.getSlot()
-                        + ",button=" + click.getButton()
-                        + ",type=" + click.getWindowClickType().name() + ")";
-                state.addSignal(new PacketSignal(
-                        SignalType.WINDOW_CLICK, now, description,
-                        click.getWindowId(), click.getSlot()
-                ));
+            boolean heldRecently = state.lastHeldChangeNanos > 0L
+                    && now >= state.lastHeldChangeNanos
+                    && now - state.lastHeldChangeNanos <= 300_000_000L;
+            String description = "CLICK_WINDOW"
+                    + (heldRecently
+                    ? "+HELD_ITEM_CHANGE(slot=" + state.lastHeldSlot + ")"
+                    : "")
+                    + "(window=" + click.getWindowId()
+                    + ",slot=" + click.getSlot()
+                    + ",button=" + click.getButton()
+                    + ",type=" + click.getWindowClickType().name() + ")";
+            PacketSignal signal = new PacketSignal(
+                    SignalType.WINDOW_CLICK, now, description,
+                    click.getWindowId(), click.getSlot(), false
+            );
+
+            // The offhand key used while hovering an inventory item is encoded
+            // as a SWAP click with button 40. Inventory/HUD mods can also send
+            // a direct offhand-slot click or changed-slot map.
+            if (isOffhandSwapPacket(click)) {
+                processPacketSwap(playerId, state, signal,
+                        describePacketItem(click), event);
+            } else {
+                synchronized (state) {
+                    state.addSignal(signal);
+                }
             }
         }
     }
@@ -142,8 +154,8 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player)
-                || !Double.isFinite(event.getFinalDamage())
-                || event.getFinalDamage() <= 0.0
+                || !Double.isFinite(event.getDamage())
+                || event.getDamage() <= 0.0
                 || !isEligible(player)) {
             return;
         }
@@ -179,7 +191,7 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             signal = state.consumeSignal(SignalType.OFFHAND_KEY,
                     System.nanoTime(), packetEventMatchNanos);
         }
-        if (signal == null) {
+        if (signal == null || signal.preprocessed()) {
             return;
         }
 
@@ -198,8 +210,10 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         }
 
         boolean offhandAction = event.getClick() == ClickType.SWAP_OFFHAND
+                || event.getHotbarButton() == 40
                 || (event.getClickedInventory() instanceof PlayerInventory
                 && event.getSlot() == 40)
+                || event.getRawSlot() == 45
                 || isOffhandRawSlot(event.getView(), event.getRawSlot());
         if (!offhandAction) {
             return;
@@ -215,7 +229,7 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             signal = state.consumeSignal(SignalType.WINDOW_CLICK,
                     System.nanoTime(), packetEventMatchNanos);
         }
-        if (signal == null) {
+        if (signal == null || signal.preprocessed()) {
             return;
         }
 
@@ -252,7 +266,7 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             signal = state.consumeSignal(SignalType.WINDOW_CLICK,
                     System.nanoTime(), packetEventMatchNanos);
         }
-        if (signal == null) {
+        if (signal == null || signal.preprocessed()) {
             return;
         }
 
@@ -308,16 +322,71 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         }
 
         if (shouldAlert) {
-            String delays = String.join(", ", outcome.samples());
-            String evidence = "pattern=" + outcome.pattern()
-                    + " &7| trigger=" + outcome.triggerReason()
-                    + " &7| last-delay="
-                    + String.format(java.util.Locale.ROOT, "%.1f", outcome.delayMillis())
-                    + "ms &7| samples=[" + delays + "]"
-                    + " &7| source=" + signal.description();
-            alerts.recordViolation(player, checkName, evidence);
+            alerts.recordViolation(player, checkName, formatEvidence(outcome, signal));
         }
         return true;
+    }
+
+    /**
+     * Packet-level detection and cancellation for inventory/HUD swaps. The
+     * alert call is scheduled onto the Bukkit thread; packet parsing and
+     * cancellation stay on the PacketEvents connection thread.
+     */
+    private void processPacketSwap(
+            UUID playerId,
+            PlayerState state,
+            PacketSignal signal,
+            String itemType,
+            PacketReceiveEvent event
+    ) {
+        long now = System.nanoTime();
+        OffhandSwapTimingTracker.Outcome outcome;
+        boolean preprocessed;
+        boolean shouldAlert = false;
+        synchronized (state) {
+            outcome = state.tracker.recordSwap(
+                    signal.timestampNanos(), itemType, signal.description());
+            preprocessed = outcome.correlated();
+
+            if (outcome.suspicious()) {
+                event.setCancelled(true);
+                if (state.lastAlertNanos == 0L
+                        || now - state.lastAlertNanos >= alertCooldownNanos) {
+                    state.lastAlertNanos = now;
+                    shouldAlert = true;
+                }
+            }
+
+            if (!outcome.suspicious()) {
+                state.addSignal(new PacketSignal(
+                        signal.type(), signal.timestampNanos(), signal.description(),
+                        signal.windowId(), signal.slot(), preprocessed
+                ));
+            }
+        }
+
+        if (shouldAlert) {
+            String evidence = formatEvidence(outcome, signal);
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                Player player = plugin.getServer().getPlayer(playerId);
+                if (player != null && player.isOnline()) {
+                    alerts.recordViolation(player, checkName, evidence);
+                }
+            });
+        }
+    }
+
+    private static String formatEvidence(
+            OffhandSwapTimingTracker.Outcome outcome,
+            PacketSignal signal
+    ) {
+        String delays = String.join(", ", outcome.samples());
+        return "pattern=" + outcome.pattern()
+                + " &7| trigger=" + outcome.triggerReason()
+                + " &7| last-delay="
+                + String.format(java.util.Locale.ROOT, "%.1f", outcome.delayMillis())
+                + "ms &7| samples=[" + delays + "]"
+                + " &7| source=" + signal.description();
     }
 
     private PlayerState stateFor(Player player) {
@@ -355,6 +424,34 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         return Material.AIR.name();
     }
 
+    private static boolean isOffhandSwapPacket(WrapperPlayClientClickWindow click) {
+        boolean offhandKeySwap = click.getButton() == 40
+                && "SWAP".equals(click.getWindowClickType().name());
+        boolean directPlayerInventorySlot = click.getWindowId() == 0
+                && click.getSlot() == 45;
+        boolean changedOffhandSlot = click.getWindowId() == 0
+                && click.getSlots().map(slots -> slots.containsKey(45)).orElse(false);
+        return offhandKeySwap || directPlayerInventorySlot || changedOffhandSlot;
+    }
+
+    private static String describePacketItem(WrapperPlayClientClickWindow click) {
+        Map<Integer, ItemStack> changed = click.getSlots().orElse(Map.of());
+        ItemStack offhand = changed.get(45);
+        if (offhand != null && !offhand.getType().isAir()) {
+            return offhand.getType().name();
+        }
+        for (ItemStack item : changed.values()) {
+            if (item != null && !item.getType().isAir()) {
+                return item.getType().name();
+            }
+        }
+        ItemStack carried = click.getCarriedItemStack();
+        if (carried != null && !carried.getType().isAir()) {
+            return carried.getType().name();
+        }
+        return "UNKNOWN";
+    }
+
     private static String describeDraggedItem(InventoryDragEvent event) {
         for (Map.Entry<Integer, ItemStack> entry : event.getNewItems().entrySet()) {
             if (!isOffhandRawSlot(event.getView(), entry.getKey())) {
@@ -374,8 +471,9 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         if (rawSlot < 0) {
             return false;
         }
-        return view.getInventory(rawSlot) instanceof PlayerInventory
-                && view.convertSlot(rawSlot) == 40;
+        return rawSlot == 45
+                || (view.getInventory(rawSlot) instanceof PlayerInventory
+                && view.convertSlot(rawSlot) == 40);
     }
 
     private static int clamp(int value, int minimum, int maximum) {
@@ -469,7 +567,8 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             long timestampNanos,
             String description,
             int windowId,
-            int slot
+            int slot,
+            boolean preprocessed
     ) {
     }
 }
