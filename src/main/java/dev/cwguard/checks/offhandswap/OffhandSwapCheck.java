@@ -142,7 +142,7 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
             // a direct offhand-slot click or changed-slot map.
             if (isOffhandSwapPacket(click)) {
                 processPacketSwap(playerId, state, signal,
-                        describePacketItem(click), event);
+                        "UNKNOWN", event);
             } else {
                 synchronized (state) {
                     state.addSignal(signal);
@@ -432,24 +432,6 @@ public final class OffhandSwapCheck implements PacketCheck, Listener {
         boolean changedOffhandSlot = click.getWindowId() == 0
                 && click.getSlots().map(slots -> slots.containsKey(45)).orElse(false);
         return offhandKeySwap || directPlayerInventorySlot || changedOffhandSlot;
-    }
-
-    private static String describePacketItem(WrapperPlayClientClickWindow click) {
-        Map<Integer, ItemStack> changed = click.getSlots().orElse(Map.of());
-        ItemStack offhand = changed.get(45);
-        if (offhand != null && !offhand.getType().isAir()) {
-            return offhand.getType().name();
-        }
-        for (ItemStack item : changed.values()) {
-            if (item != null && !item.getType().isAir()) {
-                return item.getType().name();
-            }
-        }
-        ItemStack carried = click.getCarriedItemStack();
-        if (carried != null && !carried.getType().isAir()) {
-            return carried.getType().name();
-        }
-        return "UNKNOWN";
     }
 
     private static String describeDraggedItem(InventoryDragEvent event) {
