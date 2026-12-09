@@ -278,6 +278,11 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             baritoneConfig.set("minimum-block-duration-ms", null);
             baritoneConfigChanged = true;
         }
+        if ("Baritone / AutoMine".equals(
+                baritoneConfig.getString("check-name", "Baritone-A"))) {
+            baritoneConfig.set("check-name", "Baritone-A");
+            baritoneConfigChanged = true;
+        }
         if (baritoneConfigChanged) {
             saveConfig();
         }
