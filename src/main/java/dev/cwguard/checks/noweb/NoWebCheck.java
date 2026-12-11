@@ -36,8 +36,6 @@ import java.util.UUID;
  */
 public final class NoWebCheck implements Listener {
 
-    private static final double WEB_HORIZONTAL_FACTOR = 0.25;
-    private static final double VANILLA_SPEED_TO_BLOCKS_PER_TICK = 2.16;
     private static final double DEFAULT_MOVEMENT_SPEED = 0.1;
     private static final int MAX_INTERPOLATION_STEPS = 128;
     private static final double BOX_EDGE_MARGIN = 0.025;
@@ -245,6 +243,7 @@ public final class NoWebCheck implements Listener {
         // larger allowance there, then a strict threshold once already in web.
         double entryMultiplier = state.wasInWeb ? 1.0 : entryToleranceMultiplier;
         boolean jumping = dy > 0.0 && state.wasOnGround;
+        state.wasOnGround = player.isOnGround();
         double maximumHorizontal = maximumHorizontalInWeb(player, state, now, jumping)
                 * entryMultiplier;
 
@@ -324,7 +323,6 @@ public final class NoWebCheck implements Listener {
                             + " setback=" + (setbackEnabled && rollback != null)
             );
         }
-        state.wasOnGround = player.isOnGround();
     }
 
     private Location findRollbackLocation(
