@@ -924,7 +924,10 @@ public final class AirStuckCheck implements PacketCheck {
         return section == null ? fallback : section.getInt(path, fallback);
     }
 
-    private static double nonNegative(ConfigurationSection section, String path, double fallback) {
+    static double nonNegative(ConfigurationSection section, String path, double fallback) {
+        if (section == null) {
+            return fallback;
+        }
         double value = section.getDouble(path, fallback);
         return Double.isFinite(value) && value >= 0.0 ? value : fallback;
     }
