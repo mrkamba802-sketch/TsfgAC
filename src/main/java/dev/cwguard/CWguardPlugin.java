@@ -171,19 +171,16 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             Object[][] oldDefaults = {
                 {"horizontal-tolerance-multiplier", 1.05, 1.0},
                 {"horizontal-tolerance-multiplier", 1.25, 1.0},
+                {"entry-tolerance-multiplier", 2.2, 1.45},
                 {"horizontal-allowance", 0.005, 0.002},
                 {"horizontal-allowance", 0.035, 0.002},
                 {"vertical-limit-per-tick", 0.14, 0.11},
                 {"vertical-limit-per-tick", 0.28, 0.11},
-                {"maximum-impulse-speed", 2.0, 3.5},
-                {"horizontal-tolerance-multiplier", 1.25, 1.0},
-                {"entry-tolerance-multiplier", 2.2, 1.45},
-                {"horizontal-allowance", 0.035, 0.005},
-                {"vertical-limit-per-tick", 0.28, 0.14},
                 {"minimum-web-traversal-fraction", 0.15, 0.05},
                 {"severe-multiplier", 2.75, 2.25},
                 {"severe-minimum-web-distance", 0.60, 0.35},
-                {"jump-horizontal-allowance", 0.05, 0.025}
+                {"jump-horizontal-allowance", 0.05, 0.025},
+                {"maximum-impulse-speed", 2.0, 3.5}
             };
             for (Object[] setting : oldDefaults) {
                 String key = (String) setting[0];
