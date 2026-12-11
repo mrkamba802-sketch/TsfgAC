@@ -150,6 +150,43 @@ class AirStuckGroundEvidenceTrackerTest {
     }
 
     @Test
+    void missingClientTickEndFlagsOnlyAfterStableRepeatedServerTicks() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 1));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 2));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 3));
+        assertTrue(tracker.observeClientTickFreeze(true, true, true, true, 4));
+    }
+
+    @Test
+    void clientTickEndRecoveryResetsFreezeEvidence() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        tracker.observeClientTickFreeze(true, true, true, true, 1);
+        tracker.observeClientTickFreeze(true, true, true, true, 2);
+
+        assertFalse(tracker.observeClientTickFreeze(true, false, true, true, 3));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 4));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 5));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 6));
+    }
+
+    @Test
+    void highPingOrUnstableServerDoesNotAccumulateClientFreezeEvidence() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 3);
+
+        assertFalse(tracker.observeClientTickFreeze(true, true, false, true, 1));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, false, 2));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 3));
+        assertFalse(tracker.observeClientTickFreeze(true, true, true, true, 4));
+        assertTrue(tracker.observeClientTickFreeze(true, true, true, true, 5));
+    }
+
+    @Test
     void directionalInputWithoutPositionUpdatesFlagsOnClearPath() {
         AirStuckGroundEvidenceTracker tracker =
                 new AirStuckGroundEvidenceTracker(8, 10, 40, 4, 3);
