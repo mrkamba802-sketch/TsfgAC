@@ -2,9 +2,8 @@ package dev.cwguard;
 
 import dev.cwguard.alerts.AlertManager;
 import dev.cwguard.checks.airstuck.AirStuckCheck;
-import dev.cwguard.checks.baritone.BaritoneMiningCheck;
-import dev.cwguard.checks.baritone.BaritoneBCheck;
-import dev.cwguard.checks.baritone.BaritoneCCheck;
+import dev.cwguard.checks.airstuck.AirStuckGroundCheck;
+import dev.cwguard.checks.scaffold.ScaffoldCheck;
 import dev.cwguard.checks.fakehit.FakeHitCheck;
 import dev.cwguard.checks.aima.AimACheck;
 import dev.cwguard.checks.aimb.AimBCheck;
@@ -49,11 +48,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
     private ViolationHologramManager hologramManager;
     private ViolationInfoMenu violationInfoMenu;
     private AirStuckCheck airStuckCheck;
+    private AirStuckGroundCheck airStuckGroundCheck;
+    private ScaffoldCheck scaffoldCheck;
     private NoFallCheck noFallCheck;
     private NoWebCheck noWebCheck;
-    private BaritoneMiningCheck baritoneMiningCheck;
-    private BaritoneBCheck baritoneBCheck;
-    private BaritoneCCheck baritoneCCheck;
     private NoSlowCheck noSlowCheck;
     private WallHitCheck wallHitCheck;
     private ReachCheck reachCheck;
@@ -128,56 +126,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         ConfigurationSection airStuckConfig =
                 getConfig().getConfigurationSection("checks.air-stuck");
         if (airStuckConfig != null) {
-            ConfigurationSection groundConfig = airStuckConfig.getConfigurationSection("ground");
-            if (groundConfig == null) {
-                groundConfig = airStuckConfig.createSection("ground");
-            }
-            boolean groundConfigChanged = false;
-            if (!groundConfig.contains("enabled")) {
-                groundConfig.set("enabled", true);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("required-suspicious-ticks")) {
-                groundConfig.set("required-suspicious-ticks", 8);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("maximum-evidence-gap-ticks")) {
-                groundConfig.set("maximum-evidence-gap-ticks", 40);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("required-heartbeat-ticks")) {
-                groundConfig.set("required-heartbeat-ticks", 4);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("minimum-client-ticks-without-position")) {
-                groundConfig.set("minimum-client-ticks-without-position", 30);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("maximum-client-tick-end-gap-ms")) {
-                groundConfig.set("maximum-client-tick-end-gap-ms", 250);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("required-input-mismatch-ticks")) {
-                groundConfig.set("required-input-mismatch-ticks", 4);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("minimum-input-ticks-without-position")) {
-                groundConfig.set("minimum-input-ticks-without-position", 8);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("maximum-vertical-delta")) {
-                groundConfig.set("maximum-vertical-delta", 0.01);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("maximum-vertical-velocity")) {
-                groundConfig.set("maximum-vertical-velocity", 0.03);
-                groundConfigChanged = true;
-            }
-            if (!groundConfig.contains("repeat-flag-interval-ticks")) {
-                groundConfig.set("repeat-flag-interval-ticks", 60);
-                groundConfigChanged = true;
-            }
-            if (groundConfigChanged) {
+            // Ground detection has its own check now. Remove the legacy nested
+            // configuration so older installations cannot run both detectors.
+            if (airStuckConfig.getConfigurationSection("ground") != null) {
+                airStuckConfig.set("ground", null);
                 saveConfig();
             }
             if (airStuckConfig.getBoolean("enabled", true)) {
@@ -204,159 +156,107 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (checksConfig == null) {
             checksConfig = getConfig().createSection("checks");
         }
-        ConfigurationSection legacyBaritoneConfig = checksConfig.getConfigurationSection("baritone");
-        ConfigurationSection baritoneConfig = checksConfig.getConfigurationSection("baritone-a");
-        boolean baritoneConfigChanged = baritoneConfig == null;
-        if (baritoneConfig == null) {
-            baritoneConfig = checksConfig.createSection("baritone-a");
-        }
-        if (legacyBaritoneConfig != null) {
-            for (String key : legacyBaritoneConfig.getKeys(false)) {
-                if (!baritoneConfig.contains(key)) {
-                    baritoneConfig.set(key, legacyBaritoneConfig.get(key));
-                }
-            }
-            checksConfig.set("baritone", null);
-            baritoneConfigChanged = true;
-        }
-        Object[][] baritoneDefaults = {
-            {"enabled", true},
-            {"check-name", "Baritone-A"},
-            {"required-blocks", 4},
-            {"maximum-start-interval-cv", 0.20},
-            {"minimum-straight-path-ratio", 0.67},
-            {"minimum-stable-yaw-ratio", 0.67},
-            {"minimum-quarter-turn-ratio", 0.67},
-            {"maximum-target-step", 4},
-            {"maximum-transition-delay-ms", 650},
-            {"maximum-average-cycle-ms", 1200},
-            {"maximum-block-duration-ms", 10000},
-            {"evidence-window-ms", 20000},
-            {"suspicion-cancel-duration-ms", 3000},
-            {"alert-cooldown-ms", 6000}
-        };
-        for (Object[] setting : baritoneDefaults) {
-            String key = (String) setting[0];
-            if (!baritoneConfig.contains(key)) {
-                baritoneConfig.set(key, setting[1]);
-                baritoneConfigChanged = true;
+        boolean removedBaritoneConfig = false;
+        for (String legacyName : new String[]{"baritone", "baritone-a", "baritone-b", "baritone-c"}) {
+            if (checksConfig.contains(legacyName)) {
+                checksConfig.set(legacyName, null);
+                removedBaritoneConfig = true;
             }
         }
-        // Migrate old detector defaults that were too restrictive or depended
-        // on Bukkit block events. Keep administrator overrides intact.
-        if (baritoneConfig.getInt("required-blocks", 4) == 7) {
-            baritoneConfig.set("required-blocks", 4);
-            baritoneConfigChanged = true;
-        }
-        double oldBaritoneCv = baritoneConfig.getDouble("maximum-start-interval-cv", 0.20);
-        if (Math.abs(oldBaritoneCv - 0.08) < 0.000001
-                || Math.abs(oldBaritoneCv - 0.14) < 0.000001) {
-            baritoneConfig.set("maximum-start-interval-cv", 0.20);
-            baritoneConfigChanged = true;
-        }
-        double oldQuarterTurnRatio = baritoneConfig.getDouble("minimum-quarter-turn-ratio", 0.67);
-        if (Math.abs(oldQuarterTurnRatio - 0.90) < 0.000001) {
-            baritoneConfig.set("minimum-quarter-turn-ratio", 0.67);
-            baritoneConfigChanged = true;
-        }
-        long oldTransitionDelay = baritoneConfig.getLong("maximum-transition-delay-ms", 650L);
-        if (oldTransitionDelay == 180L || oldTransitionDelay == 600L) {
-            baritoneConfig.set("maximum-transition-delay-ms", 650);
-            baritoneConfigChanged = true;
-        }
-        if (baritoneConfig.getLong("maximum-block-duration-ms", 10000L) == 8000L) {
-            baritoneConfig.set("maximum-block-duration-ms", 10000);
-            baritoneConfigChanged = true;
-        }
-        if (Math.abs(baritoneConfig.getDouble("minimum-straight-path-ratio", 0.67) - 0.80) < 0.000001) {
-            baritoneConfig.set("minimum-straight-path-ratio", 0.67);
-            baritoneConfigChanged = true;
-        }
-        if (baritoneConfig.getLong("maximum-straight-handoff-average-ms", -1L) >= 0L
-                || baritoneConfig.contains("angle-tolerance-degrees")
-                || baritoneConfig.contains("minimum-block-duration-ms")) {
-            baritoneConfig.set("maximum-straight-handoff-average-ms", null);
-            baritoneConfig.set("angle-tolerance-degrees", null);
-            baritoneConfig.set("minimum-block-duration-ms", null);
-            baritoneConfigChanged = true;
-        }
-        if ("Baritone / AutoMine".equals(
-                baritoneConfig.getString("check-name", "Baritone-A"))) {
-            baritoneConfig.set("check-name", "Baritone-A");
-            baritoneConfigChanged = true;
-        }
-        if (baritoneConfigChanged) {
+        if (removedBaritoneConfig) {
             saveConfig();
-        }
-        if (baritoneConfig.getBoolean("enabled", true)) {
-            baritoneMiningCheck = new BaritoneMiningCheck(this, baritoneConfig, alertManager);
         }
 
-        ConfigurationSection baritoneBConfig =
-                checksConfig.getConfigurationSection("baritone-b");
-        boolean baritoneBConfigChanged = baritoneBConfig == null;
-        if (baritoneBConfig == null) {
-            baritoneBConfig = checksConfig.createSection("baritone-b");
+        ConfigurationSection airStuckGroundConfig =
+                checksConfig.getConfigurationSection("air-stuck-ground");
+        boolean airStuckGroundConfigChanged = airStuckGroundConfig == null;
+        if (airStuckGroundConfig == null) {
+            airStuckGroundConfig = checksConfig.createSection("air-stuck-ground");
         }
-        Object[][] baritoneBDefaults = {
+        Object[][] airStuckGroundDefaults = {
             {"enabled", true},
-            {"check-name", "Baritone-B"},
-            {"required-blocks", 8},
-            {"maximum-start-interval-cv", 0.08},
-            {"maximum-break-duration-cv", 0.15},
-            {"maximum-camera-delta-degrees", 0.35},
-            {"minimum-stable-camera-ratio", 0.875},
-            {"maximum-target-step", 3},
-            {"maximum-average-start-interval-ms", 1250},
-            {"maximum-average-break-duration-ms", 1250},
-            {"evidence-window-ms", 20000},
-            {"alert-cooldown-ms", 6000}
+            {"check-name", "AirStuck-Ground"},
+            {"required-suspicious-ticks", 8},
+            {"maximum-evidence-gap-ticks", 40},
+            {"required-heartbeat-ticks", 4},
+            {"minimum-client-ticks-without-position", 30},
+            {"maximum-client-tick-end-gap-ms", 250},
+            {"required-input-mismatch-ticks", 4},
+            {"minimum-input-ticks-without-position", 8},
+            {"maximum-vertical-delta", 0.01},
+            {"maximum-vertical-velocity", 0.03},
+            {"repeat-flag-interval-ticks", 60},
+            {"maximum-sample-interval-ms", 150},
+            {"support-tolerance", 0.08},
+            {"support-surface-epsilon", 0.02},
+            {"grace-after-velocity-ticks", 10},
+            {"grace-after-teleport-ticks", 20},
+            {"exemptions.creative", true},
+            {"exemptions.spectator", true},
+            {"exemptions.flight-allowed", true},
+            {"exemptions.vehicles", true},
+            {"exemptions.gliding", true},
+            {"exemptions.swimming", true},
+            {"exemptions.riptiding", true},
+            {"exemptions.liquids", true},
+            {"exemptions.climbing", true},
+            {"exemptions.powdered-snow", true},
+            {"exemptions.potion-effects", true},
+            {"exemptions.slow-falling", true},
+            {"exemptions.sneaking", true},
+            {"exemptions.special-blocks", true},
+            {"debug.enabled", false}
         };
-        for (Object[] setting : baritoneBDefaults) {
+        for (Object[] setting : airStuckGroundDefaults) {
             String key = (String) setting[0];
-            if (!baritoneBConfig.contains(key)) {
-                baritoneBConfig.set(key, setting[1]);
-                baritoneBConfigChanged = true;
+            if (!airStuckGroundConfig.contains(key)) {
+                airStuckGroundConfig.set(key, setting[1]);
+                airStuckGroundConfigChanged = true;
             }
         }
-        if (baritoneBConfigChanged) {
+        if (airStuckGroundConfigChanged) {
             saveConfig();
         }
-        if (baritoneBConfig.getBoolean("enabled", true)) {
-            baritoneBCheck = new BaritoneBCheck(this, baritoneBConfig, alertManager);
+        if (airStuckGroundConfig.getBoolean("enabled", true)) {
+            airStuckGroundCheck = new AirStuckGroundCheck(
+                    this, airStuckGroundConfig, alertManager);
         }
 
-        ConfigurationSection baritoneCConfig =
-                checksConfig.getConfigurationSection("baritone-c");
-        boolean baritoneCConfigChanged = baritoneCConfig == null;
-        if (baritoneCConfig == null) {
-            baritoneCConfig = checksConfig.createSection("baritone-c");
+        ConfigurationSection scaffoldConfig =
+                checksConfig.getConfigurationSection("scaffold");
+        boolean scaffoldConfigChanged = scaffoldConfig == null;
+        if (scaffoldConfig == null) {
+            scaffoldConfig = checksConfig.createSection("scaffold");
         }
-        Object[][] baritoneCDefaults = {
+        Object[][] scaffoldDefaults = {
             {"enabled", true},
-            {"check-name", "Baritone-C"},
-            {"required-blocks", 8},
-            {"maximum-break-interval-cv", 0.12},
-            {"minimum-straight-path-ratio", 0.83},
-            {"maximum-camera-delta-degrees", 1.25},
-            {"minimum-stable-camera-ratio", 0.875},
-            {"maximum-average-break-interval-ms", 1000},
-            {"maximum-target-step", 2},
-            {"evidence-window-ms", 20000},
-            {"alert-cooldown-ms", 8000}
+            {"check-name", "Scaffold"},
+            {"required-placements", 6},
+            {"evidence-window-ms", 1400},
+            {"maximum-horizontal-distance", 1.35},
+            {"minimum-feet-gap", -0.15},
+            {"maximum-feet-gap", 1.05},
+            {"minimum-forward-projection", -0.05},
+            {"maximum-forward-projection", 1.30},
+            {"maximum-lateral-offset", 0.85},
+            {"minimum-horizontal-motion", 0.08},
+            {"maximum-pitch", 52.0},
+            {"minimum-view-angle-degrees", 55.0},
+            {"setback-enabled", true},
+            {"debug.enabled", false}
         };
-        for (Object[] setting : baritoneCDefaults) {
+        for (Object[] setting : scaffoldDefaults) {
             String key = (String) setting[0];
-            if (!baritoneCConfig.contains(key)) {
-                baritoneCConfig.set(key, setting[1]);
-                baritoneCConfigChanged = true;
+            if (!scaffoldConfig.contains(key)) {
+                scaffoldConfig.set(key, setting[1]);
+                scaffoldConfigChanged = true;
             }
         }
-        if (baritoneCConfigChanged) {
+        if (scaffoldConfigChanged) {
             saveConfig();
         }
-        if (baritoneCConfig.getBoolean("enabled", true)) {
-            baritoneCCheck = new BaritoneCCheck(this, baritoneCConfig, alertManager);
+        if (scaffoldConfig.getBoolean("enabled", true)) {
+            scaffoldCheck = new ScaffoldCheck(this, scaffoldConfig, alertManager);
         }
 
         ConfigurationSection wallHitConfig = checksConfig.getConfigurationSection("wall-hit");
@@ -866,35 +766,34 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             invHitCheck = new InvHitCheck(this, invHitConfig, alertManager);
         }
 
-        if (airStuckCheck != null || noFallCheck != null || noWebCheck != null) {
+        if (airStuckCheck != null || airStuckGroundCheck != null
+                || noFallCheck != null || noWebCheck != null) {
             getServer().getPluginManager().registerEvents(
-                    new PlayerStateListener(airStuckCheck, noFallCheck, alertManager),
+                    new PlayerStateListener(
+                            airStuckCheck, airStuckGroundCheck, noFallCheck, alertManager),
                     this
             );
         }
 
-        if (airStuckCheck != null || noFallCheck != null || fakeHitCheck != null
+        if (airStuckCheck != null || airStuckGroundCheck != null
+                || noFallCheck != null || fakeHitCheck != null
                 || aimACheck != null || aimBCheck != null || aimCCheck != null || aimAiCheck != null
-                || invHitCheck != null || clickPearlCheck != null
-                || baritoneMiningCheck != null || baritoneBCheck != null) {
+                || invHitCheck != null || clickPearlCheck != null) {
             packetCheckManager = new PacketCheckManager(this);
             if (airStuckCheck != null) {
                 packetCheckManager.registerCheck(airStuckCheck);
                 airStuckCheck.start();
                 getLogger().info("AirStuck packet check enabled.");
             }
+            if (airStuckGroundCheck != null) {
+                packetCheckManager.registerCheck(airStuckGroundCheck);
+                airStuckGroundCheck.start();
+                getLogger().info("AirStuck-Ground packet check enabled.");
+            }
             if (noFallCheck != null) {
                 packetCheckManager.registerCheck(noFallCheck);
                 noFallCheck.start();
                 getLogger().info("NoFall packet check enabled.");
-            }
-            if (baritoneMiningCheck != null) {
-                packetCheckManager.registerCheck(baritoneMiningCheck);
-                getLogger().info("Baritone-A PacketEvents check enabled.");
-            }
-            if (baritoneBCheck != null) {
-                packetCheckManager.registerCheck(baritoneBCheck);
-                getLogger().info("Baritone-B PacketEvents check enabled.");
             }
             if (fakeHitCheck != null) {
                 packetCheckManager.registerCheck(fakeHitCheck);
@@ -935,19 +834,9 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("NoWeb movement check enabled.");
         }
 
-        if (baritoneMiningCheck != null) {
-            getServer().getPluginManager().registerEvents(baritoneMiningCheck, this);
-            getLogger().info("Baritone-A PacketEvents mining-pattern check enabled.");
-        }
-
-        if (baritoneBCheck != null) {
-            getServer().getPluginManager().registerEvents(baritoneBCheck, this);
-            getLogger().info("Baritone-B PacketEvents mining-pattern check enabled (alert-only).");
-        }
-
-        if (baritoneCCheck != null) {
-            getServer().getPluginManager().registerEvents(baritoneCCheck, this);
-            getLogger().info("Baritone-C successful-block-break pattern check enabled (alert-only).");
+        if (scaffoldCheck != null) {
+            getServer().getPluginManager().registerEvents(scaffoldCheck, this);
+            getLogger().info("Scaffold placement-pattern check enabled (cancel + setback).");
         }
 
         if (noSlowCheck != null) {
@@ -1006,9 +895,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             getLogger().info("InvHit GUI attack block enabled.");
         }
 
-        if (airStuckCheck == null && noFallCheck == null
-                && noWebCheck == null && noSlowCheck == null
-                && baritoneMiningCheck == null && baritoneBCheck == null && baritoneCCheck == null
+        if (airStuckCheck == null && airStuckGroundCheck == null && scaffoldCheck == null
+                && noFallCheck == null && noWebCheck == null && noSlowCheck == null
                 && wallHitCheck == null && reachCheck == null && velocityCheck == null
                 && clickPearlCheck == null && fakeHitCheck == null
                 && aimACheck == null && aimBCheck == null
@@ -1546,20 +1434,17 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         if (airStuckCheck != null) {
             airStuckCheck.stop();
         }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.stop();
+        }
+        if (scaffoldCheck != null) {
+            scaffoldCheck.clear();
+        }
         if (noFallCheck != null) {
             noFallCheck.stop();
         }
         if (noWebCheck != null) {
             noWebCheck.clear();
-        }
-        if (baritoneMiningCheck != null) {
-            baritoneMiningCheck.clear();
-        }
-        if (baritoneBCheck != null) {
-            baritoneBCheck.clear();
-        }
-        if (baritoneCCheck != null) {
-            baritoneCCheck.clear();
         }
         if (noSlowCheck != null) {
             noSlowCheck.stop();
@@ -1603,11 +1488,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         hologramManager = null;
         violationInfoMenu = null;
         airStuckCheck = null;
+        airStuckGroundCheck = null;
+        scaffoldCheck = null;
         noFallCheck = null;
         noWebCheck = null;
-        baritoneMiningCheck = null;
-        baritoneBCheck = null;
-        baritoneCCheck = null;
         noSlowCheck = null;
         wallHitCheck = null;
         reachCheck = null;

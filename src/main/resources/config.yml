@@ -46,28 +46,6 @@ checks:
 
     maximum-sample-interval-ms: 150
 
-    # Ground mode looks for repeated client/server ground-state disagreement:
-    # server collision support exists, but all movement packets claim airborne
-    # while vertical position and velocity remain stable. This is alert-only.
-    ground:
-      enabled: true
-      required-suspicious-ticks: 8
-      # Keep suspicious packet confirmations for up to two seconds when an
-      # otherwise idle player does not send movement packets every tick.
-      maximum-evidence-gap-ticks: 40
-      # CLIENT_TICK_END is sent once per active client tick. Vanilla also sends
-      # a position packet every 20 ticks while stationary; 30 ticks allows margin.
-      required-heartbeat-ticks: 4
-      minimum-client-ticks-without-position: 30
-      maximum-client-tick-end-gap-ms: 250
-      # Detect directional input that reaches the server without corresponding
-      # position updates, but only when the server confirms a clear path.
-      minimum-input-ticks-without-position: 8
-      required-input-mismatch-ticks: 4
-      maximum-vertical-delta: 0.01
-      maximum-vertical-velocity: 0.03
-      repeat-flag-interval-ticks: 60
-
     exemptions:
       creative: true
       spectator: true
@@ -88,6 +66,73 @@ checks:
     # position where they were standing before the jump.
     punishment:
       return-to-jump-origin: true
+
+    debug:
+      enabled: false
+
+  air-stuck-ground:
+    enabled: true
+    check-name: "AirStuck-Ground"
+
+    required-suspicious-ticks: 8
+    maximum-evidence-gap-ticks: 40
+    required-heartbeat-ticks: 4
+    minimum-client-ticks-without-position: 30
+    maximum-client-tick-end-gap-ms: 250
+    required-input-mismatch-ticks: 4
+    minimum-input-ticks-without-position: 8
+    maximum-vertical-delta: 0.01
+    maximum-vertical-velocity: 0.03
+    repeat-flag-interval-ticks: 60
+    maximum-sample-interval-ms: 150
+    support-tolerance: 0.08
+    support-surface-epsilon: 0.02
+    grace-after-velocity-ticks: 10
+    grace-after-teleport-ticks: 20
+
+    # Legitimate effects/actions are exempt rather than treated as evidence.
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      vehicles: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      liquids: true
+      climbing: true
+      powdered-snow: true
+      potion-effects: true
+      slow-falling: true
+      sneaking: true
+      special-blocks: true
+
+    debug:
+      enabled: false
+
+  scaffold:
+    enabled: true
+    check-name: "Scaffold"
+
+    # Require six consecutive placements with multiple independent signals:
+    # rapid cadence, player movement, blocks near the feet and a view angle
+    # significantly away from the support block. Sneaking/downward bridging
+    # and special movement contexts are excluded.
+    required-placements: 6
+    evidence-window-ms: 1400
+    maximum-horizontal-distance: 1.35
+    minimum-feet-gap: -0.15
+    maximum-feet-gap: 1.05
+    minimum-forward-projection: -0.05
+    maximum-forward-projection: 1.30
+    maximum-lateral-offset: 0.85
+    minimum-horizontal-motion: 0.08
+    maximum-pitch: 52.0
+    minimum-view-angle-degrees: 55.0
+
+    # Only the confirming placement is cancelled; the player is returned to
+    # the last safe position saved before the suspicious sequence.
+    setback-enabled: true
 
     debug:
       enabled: false
@@ -205,63 +250,6 @@ checks:
 
     debug:
       enabled: false
-
-  baritone-a:
-    enabled: true
-    check-name: "Baritone-A"
-
-    # PacketEvents START/ABORT/STOP digging sequences are analysed directly.
-    # Four completed targets plus regular cadence and a repeated horizontal
-    # route pattern are required. Purely vertical / mostly vertical shafts are
-    # excluded so ordinary downward mining does not create a false positive.
-    # Aborts do not erase already completed packet evidence.
-    required-blocks: 4
-    maximum-start-interval-cv: 0.20
-    minimum-straight-path-ratio: 0.67
-    minimum-stable-yaw-ratio: 0.67
-    minimum-quarter-turn-ratio: 0.67
-    maximum-target-step: 4
-    maximum-transition-delay-ms: 650
-    maximum-average-cycle-ms: 1200
-    maximum-block-duration-ms: 10000
-    evidence-window-ms: 20000
-    # Cancel the confirming STOP packet and block further digging/placement.
-    suspicion-cancel-duration-ms: 3000
-    alert-cooldown-ms: 6000
-
-  baritone-b:
-    enabled: true
-    check-name: "Baritone-B"
-
-    # Require eight completed horizontal targets with very regular block
-    # durations/start cadence and almost no camera rotation. Alert-only.
-    required-blocks: 8
-    maximum-start-interval-cv: 0.08
-    maximum-break-duration-cv: 0.15
-    maximum-camera-delta-degrees: 0.35
-    minimum-stable-camera-ratio: 0.875
-    maximum-target-step: 3
-    maximum-average-start-interval-ms: 1250
-    maximum-average-break-duration-ms: 1250
-    evidence-window-ms: 20000
-    alert-cooldown-ms: 6000
-
-  baritone-c:
-    enabled: true
-    check-name: "Baritone-C"
-
-    # Independent Bukkit BlockBreakEvent analysis. It requires a long series
-    # of same-material breaks with repeatable timing, a consistent route and
-    # almost no camera movement; alert-only.
-    required-blocks: 8
-    maximum-break-interval-cv: 0.12
-    minimum-straight-path-ratio: 0.83
-    maximum-camera-delta-degrees: 1.25
-    minimum-stable-camera-ratio: 0.875
-    maximum-average-break-interval-ms: 1000
-    maximum-target-step: 2
-    evidence-window-ms: 20000
-    alert-cooldown-ms: 8000
 
   no-slow:
     enabled: true

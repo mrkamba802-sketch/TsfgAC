@@ -132,7 +132,9 @@ public final class AirStuckCheck implements PacketCheck {
         );
 
         ConfigurationSection ground = config.getConfigurationSection("ground");
-        this.groundCheckEnabled = bool(ground, "enabled", true);
+        // Ground evidence is handled by the dedicated AirStuck-Ground check.
+        // Keep this legacy path disabled even when an old config still has it.
+        this.groundCheckEnabled = false;
         this.groundVerticalDelta = nonNegative(ground, "maximum-vertical-delta", 0.01);
         this.groundVerticalVelocity = nonNegative(ground, "maximum-vertical-velocity", 0.03);
         this.groundRequiredTicks = Math.max(3, integer(ground, "required-suspicious-ticks", 8));

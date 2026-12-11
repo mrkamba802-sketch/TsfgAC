@@ -7,13 +7,14 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin name: `CWguard`
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
-- Implemented checks: `AirStuck`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Baritone-A`, `Baritone-B`, `Baritone-C`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
+- Implemented checks: `AirStuck`, `AirStuck-Ground`, `Scaffold`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
 - Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
-- AirStuck can return a flagged player to the last server-confirmed grounded position.
+- AirStuck can return a flagged player to the last server-confirmed grounded position. AirStuck-Ground is a separate alert-only check for ground-state mismatch, missing position heartbeats and directional input suppressed on a clear path.
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.
 - NoWeb rolls back confirmed excessive movement to the last safe position before the cobweb and rate-limits its alerts.
 - NoSlow models item-use slowdown, retained momentum, surface friction, Speed effects, sprint/jump movement, and finite hit/explosion impulses; alerts include observed and allowed speed.
+- Scaffold requires a repeated, fast sequence of non-sneaking placements near the player's feet while moving and looking away from the support block; the confirming placement is cancelled and the player is set back.
 - Velocity checks grounded direct-melee knockback and tests the full width/height of the expected knockback path for nearby block collisions; obstructed responses are excluded rather than counted as AntiKnockback evidence. It requires eight repeated near-zero responses and is alert-only.
 - ClickPearl cancels suspicious PacketEvents use attempts and validates player-fired pearl launches. All alert paths share a per-player cooldown (at least five seconds and longer than the global alert queue interval), so repeated attempts cannot build an endless delayed alert backlog; offhand use is allowed by default.
 - FakeHit has a 15–20% random spawn chance after a melee attack and uses one visible client-only player that follows the attacker for five seconds by default.
@@ -92,7 +93,15 @@ Each occurrence is delivered separately in order. With the default 3-second inte
 
 ### AirStuck
 
-AirStuck consumes PacketEvents movement packets, Minecraft 1.21.2+ `CLIENT_TICK_END`, and `PLAYER_INPUT` updates, then combines them with server-side collision/context checks. The Air subcheck looks for frozen movement while unsupported after falling evidence. The Ground subcheck checks client/server ground-state disagreement, missing position heartbeats while the client continues ticking, and sustained directional input without corresponding position updates when server collision shapes confirm a clear path. Rotation-only packets do not reset the position heartbeat. Ground mode only alerts and never teleports the player. The Air subcheck can return a confirmed player to the last server-confirmed grounded position from the current jump. These are experimental heuristics; a module that leaves the same packets and movement on the wire is not detectable server-side, so the exact client module should still be verified on a staging server.
+AirStuck consumes PacketEvents movement packets and combines them with server-side collision/context checks. It looks for frozen movement while unsupported after falling evidence and can return a confirmed player to the last server-confirmed grounded position from the current jump. It no longer runs a ground subcheck; ground-state anomalies are handled separately by AirStuck-Ground. These are experimental heuristics; a module that leaves the same packets and movement on the wire is not detectable server-side, so the exact client module should still be verified on a staging server.
+
+### AirStuck-Ground
+
+AirStuck-Ground is a separate, alert-only PacketEvents check. It looks for repeated client/server ground-state disagreement, missing position heartbeats while the client continues ticking, and directional input that reaches the server while a collision-tested movement path is clear but no position update arrives. It does not punish or teleport players. Active potion effects (including Slow Falling), sneaking, cobwebs, scaffolding, liquids, climbing, vehicles, gliding, riptide, powder snow, special blocks, teleports and server-applied velocity are treated as legitimate or inconclusive contexts. This check is conservative: client-side modules that continue sending ordinary movement data cannot be identified by server-side observation alone.
+
+### Scaffold
+
+Scaffold only considers a candidate when several independent signals align: a block is placed close to the player's feet and along recent horizontal movement, the player is moving and not sneaking, and the camera direction is substantially away from the support block. It requires a consecutive fast sequence before cancelling the confirming placement and returning the player to the safe location recorded before the sequence. Ordinary downward-looking bridging, sneaking, potion effects, liquids, vehicles, gliding, swimming, climbing, cobwebs, scaffolding and other special blocks are excluded. This remains a heuristic; validate it against ordinary bridge styles and server-specific placement plugins before using the alerts as proof of cheating.
 
 ### NoFall
 
@@ -146,25 +155,13 @@ InvHit cancels incoming melee attack packets while a server-opened container win
 
 Velocity is a deliberately conservative, alert-only AntiKnockback heuristic. It only evaluates grounded direct melee hits, waits three server ticks, and treats any horizontal displacement above 0.08 blocks in any direction as inconclusive. Before treating a near-zero response as suspicious, it ray-traces nine paths spanning the player's approximate width and height in the knockback direction. If a nearby block intersects the swept hitbox before the expected displacement, the sample is discarded and prior evidence is reset. It still requires eight near-zero directional responses in a 20-second window. Validate on a staging server with latency, sprinting, knockback enchantments, knockback resistance, and custom combat plugins before relying on alerts.
 
-## Baritone-A [PacketEvents]
-
-Baritone-A is driven by incoming PacketEvents packets. It tracks player rotation and the `PLAYER_DIGGING` START, ABORT and STOP actions; it does not depend on Bukkit block-damage or block-break callbacks. It initializes camera state for players already online, and can still build a cadence from completed STOP packets when a client omits the matching START. Four completed targets are evaluated for regular cadence, a repeated horizontal straight-line direction with stable yaw, or repeated right-angle turns. Predominantly vertical routes are excluded. ABORT removes only the pending target and does not erase completed evidence. On confirmation, the STOP packet that completes the pattern is cancelled, followed by a three-second lock on further digging and block-placement packets. Packet-only detection remains a heuristic and needs staging-server calibration.
-
-## Baritone-B [PacketEvents]
-
-Baritone-B is a separate alert-only mining heuristic. It analyses PacketEvents START/ABORT/STOP sequences and requires a long horizontal sequence with repeatable break timing, regular target cadence, and almost no camera rotation. It now seeds the current view for already-online players and can evaluate STOP-only clients by using a bounded synthetic start time when START is omitted. A vertical shaft, changing camera direction, or variable mining time is not sufficient evidence. Baritone-B never cancels mining packets; validate its thresholds against ordinary players, tools, enchantments, ping, and server load before using its alerts for enforcement.
-
-### Baritone-C [Bukkit events]
-
-Baritone-C is an independent, alert-only check based on successful `BlockBreakEvent` events. It does not need to pair client START/STOP packets. The default signature requires eight unique blocks of the same material, a mostly straight three-dimensional route, highly repeatable break intervals, and almost unchanged camera direction inside a 20-second evidence window. This can cover clients whose packet sequence is not useful to A/B; it is still a behavioural heuristic, not proof of automation. Calibrate with ordinary mining, Efficiency tools, Haste, different block types, and server performance before using alerts for enforcement.
-
 ## NoSlow
 
 NoSlow samples horizontal movement once per server tick while the player has an active item. It compares observed movement with friction-decayed momentum plus a small item-use acceleration allowance. The effective `MOVEMENT_SPEED` attribute includes active Speed potion modifiers and other legitimate attribute changes. Sprinting and airborne/jump movement receive small configurable multipliers. Ice, packed ice, frosted ice, and blue ice use their own slipperiness in the momentum model rather than disabling the check. Server velocity events (such as knockback or explosion impulses) seed a finite, friction-decayed motion model; they do not grant a blanket bypass. A violation requires consistent excess movement over multiple ticks and only sends a staff alert.
 
 ## Packet check architecture
 
-AirStuck and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread. The central dispatcher forwards both incoming and outgoing packets; checks update thread-safe packet-derived state there, while Bukkit world/player APIs and alert delivery remain on the server thread. Bukkit world/player APIs are queried later on the server thread.
+AirStuck, AirStuck-Ground and NoFall implement `PacketCheck` and are registered through the central `PacketCheckManager`, which is itself registered with PacketEvents. Packet callbacks run on PacketEvents' packet-processing thread. The central dispatcher forwards both incoming and outgoing packets; checks update thread-safe packet-derived state there, while Bukkit world/player APIs and alert delivery remain on the server thread. Bukkit world/player APIs are queried later on the server thread.
 
 NoWeb uses Bukkit's server-side movement events and collision context instead of PacketEvents.
 NoSlow uses a one-tick server-side movement sampler and Bukkit's active-item, attribute, block-friction, and velocity-event APIs.

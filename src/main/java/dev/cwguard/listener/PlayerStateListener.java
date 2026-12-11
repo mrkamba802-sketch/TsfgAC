@@ -2,6 +2,7 @@ package dev.cwguard.listener;
 
 import dev.cwguard.alerts.AlertManager;
 import dev.cwguard.checks.airstuck.AirStuckCheck;
+import dev.cwguard.checks.airstuck.AirStuckGroundCheck;
 import dev.cwguard.checks.nofall.NoFallCheck;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -15,15 +16,18 @@ import org.bukkit.event.player.PlayerVelocityEvent;
 public final class PlayerStateListener implements Listener {
 
     private final AirStuckCheck airStuckCheck;
+    private final AirStuckGroundCheck airStuckGroundCheck;
     private final NoFallCheck noFallCheck;
     private final AlertManager alertManager;
 
     public PlayerStateListener(
             AirStuckCheck airStuckCheck,
+            AirStuckGroundCheck airStuckGroundCheck,
             NoFallCheck noFallCheck,
             AlertManager alertManager
     ) {
         this.airStuckCheck = airStuckCheck;
+        this.airStuckGroundCheck = airStuckGroundCheck;
         this.noFallCheck = noFallCheck;
         this.alertManager = alertManager;
     }
@@ -32,6 +36,9 @@ public final class PlayerStateListener implements Listener {
     public void onTeleport(PlayerTeleportEvent event) {
         if (airStuckCheck != null) {
             airStuckCheck.grantTeleportGrace(event.getPlayer());
+        }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.grantTeleportGrace(event.getPlayer());
         }
         if (noFallCheck != null) {
             noFallCheck.grantTeleportGrace(event.getPlayer());
@@ -42,6 +49,9 @@ public final class PlayerStateListener implements Listener {
     public void onVelocity(PlayerVelocityEvent event) {
         if (airStuckCheck != null) {
             airStuckCheck.grantVelocityGrace(event.getPlayer());
+        }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.grantVelocityGrace(event.getPlayer());
         }
         if (noFallCheck != null) {
             // Any server-applied impulse is treated as an inconclusive movement transition.
@@ -54,6 +64,9 @@ public final class PlayerStateListener implements Listener {
         if (airStuckCheck != null) {
             airStuckCheck.grantRespawnGrace(event.getPlayer());
         }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.grantRespawnGrace(event.getPlayer());
+        }
         if (noFallCheck != null) {
             noFallCheck.grantTeleportGrace(event.getPlayer());
         }
@@ -64,6 +77,9 @@ public final class PlayerStateListener implements Listener {
         if (airStuckCheck != null) {
             airStuckCheck.grantTeleportGrace(event.getPlayer());
         }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.grantTeleportGrace(event.getPlayer());
+        }
         if (noFallCheck != null) {
             noFallCheck.grantTeleportGrace(event.getPlayer());
         }
@@ -73,6 +89,9 @@ public final class PlayerStateListener implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         if (airStuckCheck != null) {
             airStuckCheck.remove(event.getPlayer());
+        }
+        if (airStuckGroundCheck != null) {
+            airStuckGroundCheck.remove(event.getPlayer());
         }
         if (noFallCheck != null) {
             noFallCheck.remove(event.getPlayer());
