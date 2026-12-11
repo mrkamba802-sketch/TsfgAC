@@ -254,11 +254,14 @@ public final class NoWebCheck implements Listener {
                 state.wasInWeb || traversal.fraction() >= 0.55;
         // Weaving doubles the vanilla cobweb traversal factor for the full
         // movement vector, not only horizontal movement.
-        double jumpBoostAllowance = player.getPotionEffect(PotionEffectType.JUMP_BOOST) == null
-                ? 0.0
-                : 0.025 * (player.getPotionEffect(PotionEffectType.JUMP_BOOST).getAmplifier() + 1);
-        double effectiveVerticalLimit = (verticalLimit + jumpBoostAllowance)
-                * (player.hasPotionEffect(PotionEffectType.WEAVING) ? 2.0 : 1.0);
+        int jumpBoostAmplifier = player.getPotionEffect(PotionEffectType.JUMP_BOOST) == null
+                ? -1
+                : player.getPotionEffect(PotionEffectType.JUMP_BOOST).getAmplifier();
+        double effectiveVerticalLimit = NoWebMath.maximumVerticalInWeb(
+                verticalLimit,
+                jumpBoostAmplifier,
+                player.hasPotionEffect(PotionEffectType.WEAVING)
+        );
         boolean verticalViolation = verticalEvidenceMature
                 && verticalInWeb > effectiveVerticalLimit;
 
