@@ -44,6 +44,16 @@ class NoWebMathTest {
     }
 
     @Test
+    void weavingAlsoScalesTheJumpAllowance() {
+        double normal = NoWebMath.maximumHorizontalInWeb(
+                0.1, false, false, true, 0.0, 1.0, 0.0, 0.05);
+        double weaving = NoWebMath.maximumHorizontalInWeb(
+                0.1, false, true, true, 0.0, 1.0, 0.0, 0.05);
+
+        assertEquals(normal * 2.0, weaving, 1.0E-9);
+    }
+
+    @Test
     void velocityImpulseDecaysDuringItsConfiguredWindow() {
         double initial = NoWebMath.decayedImpulse(1.0, 0.0, 0.78);
         double afterFiveTicks = NoWebMath.decayedImpulse(1.0, 5.0, 0.78);
