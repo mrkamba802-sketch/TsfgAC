@@ -12,10 +12,12 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.Waterlogged;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 import org.bukkit.util.BoundingBox;
 
 import java.util.Map;
@@ -43,6 +45,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
     private final int minimumInputTicksWithoutPosition;
     private final int repeatFlagIntervalTicks;
     private final int velocityGraceTicks;
+    private final int velocityResponseTicks;
+    private final int maximumPingMillis;
     private final int teleportGraceTicks;
     private final long maximumClientTickEndGapNanos;
     private final long maximumSampleIntervalNanos;
@@ -61,8 +65,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
     private final boolean ignoreLiquids;
     private final boolean ignoreClimbing;
     private final boolean ignorePowderedSnow;
-    private final boolean ignorePotionEffects;
-    private final boolean ignoreSlowFalling;
     private final boolean ignoreSneaking;
     private final boolean ignoreSpecialBlocks;
     private final boolean debug;
@@ -92,7 +94,7 @@ public final class AirStuckGroundCheck implements PacketCheck {
         this.requiredHeartbeatTicks = clamp(
                 config.getInt("required-heartbeat-ticks", 4), 2, 20);
         this.minimumClientTicksWithoutPosition = clamp(
-                config.getInt("minimum-client-ticks-without-position", 30), 22, 100);
+                config.getInt("minimum-client-ticks-without-position", 26), 26, 100);
         this.requiredInputMismatchTicks = clamp(
                 config.getInt("required-input-mismatch-ticks", 4), 2, 20);
         this.minimumInputTicksWithoutPosition = clamp(
@@ -100,6 +102,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
         this.repeatFlagIntervalTicks = clamp(
                 config.getInt("repeat-flag-interval-ticks", 60), 20, 600);
         this.velocityGraceTicks = clamp(config.getInt("grace-after-velocity-ticks", 10), 0, 60);
+        this.velocityResponseTicks = clamp(config.getInt("velocity-response-ticks", 4), 2, 8);
+        this.maximumPingMillis = clamp(config.getInt("maximum-ping-ms", 250), 50, 1000);
         this.teleportGraceTicks = clamp(config.getInt("grace-after-teleport-ticks", 20), 0, 100);
         this.maximumClientTickEndGapNanos = millis(
                 config, "maximum-client-tick-end-gap-ms", 250L);
@@ -121,8 +125,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         this.ignoreLiquids = bool(exemptions, "liquids", true);
         this.ignoreClimbing = bool(exemptions, "climbing", true);
         this.ignorePowderedSnow = bool(exemptions, "powdered-snow", true);
-        this.ignorePotionEffects = bool(exemptions, "potion-effects", true);
-        this.ignoreSlowFalling = bool(exemptions, "slow-falling", true);
         this.ignoreSneaking = bool(exemptions, "sneaking", true);
         this.ignoreSpecialBlocks = bool(exemptions, "special-blocks", true);
 
@@ -209,8 +211,61 @@ public final class AirStuckGroundCheck implements PacketCheck {
         inputSamples.clear();
     }
 
-    public void grantVelocityGrace(Player player) {
-        grantGrace(player, velocityGraceTicks);
+    /**
+     * Tracks a server-applied horizontal impulse while the player is grounded.
+     * Effects are not exemptions: cobweb and Weaving only scale the expected
+     * response so legitimate damping is not mistaken for an ignored velocity.
+     */
+    public void recordVelocity(Player player, Vector velocity) {
+        PlayerState state = players.computeIfAbsent(
+                player.getUniqueId(), ignored -> new PlayerState(player, newTracker()));
+        state.tracker.reset();
+        state.tracker.resetInputEvidence();
+        state.inputStartTick = Long.MIN_VALUE;
+        resetMovementState(player, state);
+        state.pendingVelocity = false;
+
+        if (player.isDead() || player.isSleeping() || !isEligible(player)
+                || findSupport(player) != SupportResult.SUPPORTED) {
+            state.graceTicks = Math.max(state.graceTicks, velocityGraceTicks);
+            resetHeartbeat(state);
+            return;
+        }
+
+        double velocityX = velocity.getX();
+        double velocityZ = velocity.getZ();
+        double horizontalImpulse = Math.hypot(velocityX, velocityZ);
+        if (!Double.isFinite(horizontalImpulse) || horizontalImpulse <= 0.05) {
+            return;
+        }
+
+        boolean inCobweb = touchesMaterial(player, Material.COBWEB);
+        boolean specialContext = ignoreSpecialBlocks && touchesSpecialBlock(player);
+        if (specialContext && !inCobweb) {
+            return;
+        }
+
+        if (!hasClearMovementPath(player, velocityX, velocityZ)) {
+            return;
+        }
+
+        double webFactor = inCobweb
+                ? (player.hasPotionEffect(PotionEffectType.WEAVING) ? 0.45 : 0.20)
+                : 0.85;
+        double expectedMinimum = horizontalImpulse * webFactor * 0.5;
+        if (!Double.isFinite(expectedMinimum) || expectedMinimum <= 0.002) {
+            return;
+        }
+
+        state.pendingVelocity = true;
+        state.velocityTicks = 0;
+        state.velocityStartX = player.getX();
+        state.velocityStartZ = player.getZ();
+        state.velocityDirectionX = velocityX;
+        state.velocityDirectionZ = velocityZ;
+        state.expectedMinVelXZ = expectedMinimum;
+        state.velocityPathClear = true;
+        state.velocityInCobweb = inCobweb;
     }
 
     public void grantTeleportGrace(Player player) {
@@ -287,12 +342,18 @@ public final class AirStuckGroundCheck implements PacketCheck {
             }
 
             SupportResult support = findSupport(player);
-            if (support != SupportResult.SUPPORTED || (ignoreSpecialBlocks && touchesSpecialBlock(player))) {
+            if (support != SupportResult.SUPPORTED) {
                 state.tracker.reset();
                 resetHeartbeat(state);
                 resetMovementState(player, state);
                 continue;
             }
+            // Block effects do not disable packet/ground-sync detection. Special
+            // movement blocks only suppress the directional-input heuristic;
+            // velocity response in cobweb is modeled separately below.
+            boolean specialMovementContext =
+                    ignoreSpecialBlocks && touchesSpecialBlock(player);
+            boolean inCobweb = touchesMaterial(player, Material.COBWEB);
 
             double deltaY = player.getY() - state.lastY;
             double verticalVelocity = player.getVelocity().getY();
@@ -312,16 +373,36 @@ public final class AirStuckGroundCheck implements PacketCheck {
                     serverTick
             );
 
+            int pingMillis = player.getPing();
+            boolean networkStable = pingMillis >= 0 && pingMillis < maximumPingMillis;
             boolean clientTickStreamActive = state.lastClientTickEndNanos > 0L
                     && now >= state.lastClientTickEndNanos
                     && now - state.lastClientTickEndNanos <= maximumClientTickEndGapNanos;
-            boolean heartbeatMissing = clientTickStreamActive
+            boolean heartbeatMissing = networkStable && clientTickStreamActive
                     && state.clientTicksSincePositionPacket >= minimumClientTicksWithoutPosition;
 
+            String evidenceType = violation ? "ground-state-mismatch" : "";
             if (!violation) {
-                violation = state.tracker.observeMissingPositionHeartbeat(
+                boolean heartbeatViolation = state.tracker.observeMissingPositionHeartbeat(
                         true, heartbeatMissing, verticallyStable, serverTick
                 );
+                if (heartbeatViolation) {
+                    violation = true;
+                    evidenceType = "missing-position-sync";
+                }
+            }
+
+            boolean clientTickEndMissing = state.lastClientTickEndNanos > 0L
+                    && now >= state.lastClientTickEndNanos
+                    && now - state.lastClientTickEndNanos > maximumClientTickEndGapNanos;
+            if (!violation) {
+                boolean freezeViolation = state.tracker.observeClientTickFreeze(
+                        true, clientTickEndMissing, networkStable, verticallyStable, serverTick
+                );
+                if (freezeViolation) {
+                    violation = true;
+                    evidenceType = "client-tick-freeze";
+                }
             }
 
             double horizontalDelta = Math.hypot(
@@ -335,7 +416,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
                     && state.inputStartTick != Long.MIN_VALUE
                     && serverTick - state.inputStartTick >= 2L;
             boolean clearPath = directionalInput && hasClearMovementPath(player, state);
-            boolean inputSuppressionCandidate = clientTickStreamActive
+            boolean inputSuppressionCandidate = !specialMovementContext
+                    && clientTickStreamActive
                     && state.clientTicksSincePositionPacket >= minimumInputTicksWithoutPosition
                     && directionalInput
                     && horizontalStable
@@ -343,9 +425,22 @@ public final class AirStuckGroundCheck implements PacketCheck {
                     && clearPath;
 
             if (!violation) {
-                violation = state.tracker.observeSuppressedMovementInput(
+                boolean inputViolation = state.tracker.observeSuppressedMovementInput(
                         true, inputSuppressionCandidate, serverTick
                 );
+                if (inputViolation) {
+                    violation = true;
+                    evidenceType = "suppressed-directional-input";
+                }
+            }
+
+            if (!violation && state.pendingVelocity) {
+                boolean ignoredVelocity = observePendingVelocity(
+                        player, state, support, verticallyStable, specialMovementContext, inCobweb);
+                if (ignoredVelocity) {
+                    violation = true;
+                    evidenceType = "ignored-velocity-on-ground";
+                }
             }
 
             if (debug && serverTick - state.lastDebugTick >= 60L) {
@@ -358,15 +453,22 @@ public final class AirStuckGroundCheck implements PacketCheck {
                         + " input=(" + state.inputForward + "," + state.inputBackward
                         + "," + state.inputLeft + "," + state.inputRight + ")"
                         + " potionEffects=" + player.getActivePotionEffects().size()
+                        + " ping=" + pingMillis
+                        + " specialMovementContext=" + specialMovementContext
+                        + " pendingVelocity=" + state.pendingVelocity
+                        + " velocityTicks=" + state.velocityTicks
+                        + " velocityExpected=" + round(state.expectedMinVelXZ)
                         + " clearPath=" + clearPath
                         + " horizontalDelta=" + round(horizontalDelta));
             }
 
             if (violation) {
                 int vl = alerts.recordViolation(player, checkName,
-                        "&7suspiciousTicks=&e" + state.tracker.getSuspiciousTicks()
+                        "&7reason=&c" + evidenceType
+                                + " &7suspiciousTicks=&e" + state.tracker.getSuspiciousTicks()
                                 + " &7heartbeatTicks=&f" + state.tracker.getHeartbeatSuspiciousTicks()
                                 + " &7noPositionTicks=&f" + state.clientTicksSincePositionPacket
+                                + " &7ping=&f" + pingMillis
                                 + " &7clearPath=&e" + clearPath);
                 if (debug) {
                     plugin.getLogger().info("[CWguard debug] " + player.getName()
@@ -489,12 +591,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         if (ignorePowderedSnow && player.isInPowderedSnow()) {
             return false;
         }
-        if (ignorePotionEffects && !player.getActivePotionEffects().isEmpty()) {
-            return false;
-        }
-        if (ignoreSlowFalling && player.hasPotionEffect(PotionEffectType.SLOW_FALLING)) {
-            return false;
-        }
         if (ignoreSneaking && player.isSneaking()) {
             return false;
         }
@@ -608,14 +704,20 @@ public final class AirStuckGroundCheck implements PacketCheck {
         double forwardZ = Math.cos(yaw);
         double rightX = -forwardZ;
         double rightZ = forwardX;
-        double dx = forward * forwardX + strafe * rightX;
-        double dz = forward * forwardZ + strafe * rightZ;
-        double length = Math.hypot(dx, dz);
-        if (length < 1.0E-6) {
+        return hasClearMovementPath(
+                player,
+                forward * forwardX + strafe * rightX,
+                forward * forwardZ + strafe * rightZ
+        );
+    }
+
+    private boolean hasClearMovementPath(Player player, double directionX, double directionZ) {
+        double length = Math.hypot(directionX, directionZ);
+        if (!Double.isFinite(length) || length < 1.0E-6) {
             return false;
         }
-        dx = dx / length * 0.25;
-        dz = dz / length * 0.25;
+        double dx = directionX / length * 0.25;
+        double dz = directionZ / length * 0.25;
 
         BoundingBox box = player.getBoundingBox();
         BoundingBox probe = new BoundingBox(
@@ -657,6 +759,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
         state.clientTicksSincePositionPacket = 0;
         state.lastClientTickEndNanos = 0L;
         state.inputStartTick = Long.MIN_VALUE;
+        state.pendingVelocity = false;
+        state.tracker.resetClientTickFreezeEvidence();
         state.tracker.resetInputEvidence();
         state.inputForward = false;
         state.inputBackward = false;
@@ -666,8 +770,72 @@ public final class AirStuckGroundCheck implements PacketCheck {
         state.inputShift = false;
     }
 
+    private boolean observePendingVelocity(
+            Player player,
+            PlayerState state,
+            SupportResult support,
+            boolean verticallyStable,
+            boolean specialMovementContext,
+            boolean inCobweb
+    ) {
+        if (!state.pendingVelocity) {
+            return false;
+        }
+
+        if (support != SupportResult.SUPPORTED || !verticallyStable
+                || (specialMovementContext && !inCobweb)) {
+            state.pendingVelocity = false;
+            return false;
+        }
+
+        state.velocityTicks++;
+        double moved = Math.hypot(
+                player.getX() - state.velocityStartX,
+                player.getZ() - state.velocityStartZ
+        );
+        if (moved >= state.expectedMinVelXZ) {
+            state.pendingVelocity = false;
+            return false;
+        }
+
+        if (state.velocityTicks <= velocityResponseTicks) {
+            return false;
+        }
+
+        boolean clearPath = state.velocityPathClear
+                && hasClearMovementPath(player,
+                        state.velocityDirectionX, state.velocityDirectionZ);
+        state.pendingVelocity = false;
+        return clearPath;
+    }
+
+    private boolean touchesMaterial(Player player, Material material) {
+        BoundingBox box = player.getBoundingBox();
+        World world = player.getWorld();
+        int minX = floor(box.getMinX() + 1.0E-5);
+        int maxX = floor(box.getMaxX() - 1.0E-5);
+        int minY = floor(box.getMinY() + 1.0E-5);
+        int maxY = floor(box.getMaxY() - 1.0E-5);
+        int minZ = floor(box.getMinZ() + 1.0E-5);
+        int maxZ = floor(box.getMaxZ() - 1.0E-5);
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                        return false;
+                    }
+                    if (y >= world.getMinHeight() && y < world.getMaxHeight()
+                            && world.getBlockAt(x, y, z).getType() == material) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private void resetMovementState(Player player, PlayerState state) {
-        state.lastX = player.getX();
+        state.pendingGroundPackets = 0;
         state.lastY = player.getY();
         state.lastZ = player.getZ();
         state.lastSampleNanos = System.nanoTime();
@@ -754,6 +922,15 @@ public final class AirStuckGroundCheck implements PacketCheck {
 
         private int clientTicksSincePositionPacket;
         private long lastClientTickEndNanos;
+        private boolean pendingVelocity;
+        private int velocityTicks;
+        private double velocityStartX;
+        private double velocityStartZ;
+        private double velocityDirectionX;
+        private double velocityDirectionZ;
+        private double expectedMinVelXZ;
+        private boolean velocityPathClear;
+        private boolean velocityInCobweb;
         private int lastPacketCount;
         private int pendingGroundPackets;
         private int pendingAirbornePackets;
