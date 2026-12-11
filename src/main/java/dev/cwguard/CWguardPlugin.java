@@ -145,6 +145,52 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
         ConfigurationSection noWebConfig =
                 getConfig().getConfigurationSection("checks.no-web");
+        boolean noWebConfigChanged = false;
+        if (noWebConfig != null) {
+            Object[][] noWebDefaults = {
+                {"horizontal-tolerance-multiplier", 1.05},
+                {"entry-tolerance-multiplier", 1.45},
+                {"horizontal-allowance", 0.005},
+                {"vertical-limit-per-tick", 0.14},
+                {"minimum-web-traversal-fraction", 0.05},
+                {"severe-multiplier", 2.25},
+                {"severe-minimum-web-distance", 0.35},
+                {"jump-horizontal-allowance", 0.025},
+                {"maximum-impulse-speed", 2.0},
+                {"impulse-decay-per-tick", 0.78}
+            };
+            for (Object[] setting : noWebDefaults) {
+                String key = (String) setting[0];
+                if (!noWebConfig.contains(key)) {
+                    noWebConfig.set(key, setting[1]);
+                    noWebConfigChanged = true;
+                }
+            }
+
+            // Migrate only the plugin's former defaults; preserve custom values.
+            Object[][] oldDefaults = {
+                {"horizontal-tolerance-multiplier", 1.25, 1.05},
+                {"entry-tolerance-multiplier", 2.2, 1.45},
+                {"horizontal-allowance", 0.035, 0.005},
+                {"vertical-limit-per-tick", 0.28, 0.14},
+                {"minimum-web-traversal-fraction", 0.15, 0.05},
+                {"severe-multiplier", 2.75, 2.25},
+                {"severe-minimum-web-distance", 0.60, 0.35},
+                {"jump-horizontal-allowance", 0.05, 0.025}
+            };
+            for (Object[] setting : oldDefaults) {
+                String key = (String) setting[0];
+                double oldValue = (double) setting[1];
+                double newValue = (double) setting[2];
+                if (Math.abs(noWebConfig.getDouble(key, newValue) - oldValue) < 0.000001) {
+                    noWebConfig.set(key, newValue);
+                    noWebConfigChanged = true;
+                }
+            }
+        }
+        if (noWebConfigChanged) {
+            saveConfig();
+        }
         if (noWebConfig != null && noWebConfig.getBoolean("enabled", true)) {
             noWebCheck = new NoWebCheck(this, noWebConfig, alertManager);
         }
