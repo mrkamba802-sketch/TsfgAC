@@ -379,7 +379,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
             // velocity response in cobweb is modeled separately below.
             boolean specialMovementContext =
                     ignoreSpecialBlocks && touchesSpecialBlock(player);
-            boolean inCobweb = touchesMaterial(player, Material.COBWEB);
 
             double deltaY = player.getY() - state.lastY;
             double verticalVelocity = player.getVelocity().getY();
@@ -533,7 +532,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
             state.inputRight = sample.right();
             state.inputJump = sample.jump();
             state.inputShift = sample.shift();
-            state.lastInputNanos = sample.receivedAtNanos();
 
             boolean hasInput = state.hasDirectionalInput();
             if (!hasInput || sample.jump() || (ignoreSneaking && sample.shift())) {
@@ -973,7 +971,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         private boolean inputJump;
         private boolean inputShift;
         private long inputStartTick = Long.MIN_VALUE;
-        private long lastInputNanos;
         private long lastDebugTick;
 
         private PlayerState(
