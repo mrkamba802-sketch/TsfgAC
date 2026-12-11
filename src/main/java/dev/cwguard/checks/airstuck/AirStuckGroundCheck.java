@@ -714,6 +714,10 @@ public final class AirStuckGroundCheck implements PacketCheck {
                 || type.endsWith("_VINES");
     }
 
+    private static double round(double value) {
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
     private static int clamp(int value, int minimum, int maximum) {
         return Math.max(minimum, Math.min(maximum, value));
     }
