@@ -20,6 +20,7 @@ import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -56,6 +57,9 @@ public final class NoWebCheck implements Listener {
     private final int requiredSuspiciousSamples;
     private final long velocityGraceNanos;
     private final long teleportGraceNanos;
+    private final double maximumImpulseSpeed;
+    private final double impulseDecayPerTick;
+    private final double jumpHorizontalAllowance;
     private final long minimumEvidenceIntervalNanos;
     private final long maximumEvidenceGapNanos;
     private final long alertCooldownNanos;
@@ -110,6 +114,12 @@ public final class NoWebCheck implements Listener {
         );
         this.velocityGraceNanos = millis(config, "velocity-grace-ms", 500L);
         this.teleportGraceNanos = millis(config, "teleport-grace-ms", 1_000L);
+        this.maximumImpulseSpeed = Math.min(
+                4.0, positive(config, "maximum-impulse-speed", 2.0));
+        this.impulseDecayPerTick = Math.min(
+                1.0, Math.max(0.0, nonNegative(config, "impulse-decay-per-tick", 0.78)));
+        this.jumpHorizontalAllowance = nonNegative(
+                config, "jump-horizontal-allowance", 0.05);
         this.minimumEvidenceIntervalNanos = millis(
                 config, "minimum-evidence-interval-ms", 35L
         );
@@ -156,11 +166,12 @@ public final class NoWebCheck implements Listener {
         }
 
         PlayerState state = players.computeIfAbsent(
-                player.getUniqueId(), ignored -> new PlayerState()
+                player.getUniqueId(), ignored -> new PlayerState(player)
         );
 
         if (!event.hasChangedPosition()) {
             // Looking around while standing still is not NoWeb evidence.
+            state.wasOnGround = player.isOnGround();
             state.resetPass();
             alerts.clearPending(player, checkName);
             return;
@@ -233,7 +244,9 @@ public final class NoWebCheck implements Listener {
         // Momentum on the first boundary-crossing segment is expected. Use a
         // larger allowance there, then a strict threshold once already in web.
         double entryMultiplier = state.wasInWeb ? 1.0 : entryToleranceMultiplier;
-        double maximumHorizontal = maximumHorizontalInWeb(player) * entryMultiplier;
+        boolean jumping = dy > 0.0 && state.wasOnGround;
+        double maximumHorizontal = maximumHorizontalInWeb(player, state, now, jumping)
+                * entryMultiplier;
 
         boolean horizontalViolation = horizontalInWeb > maximumHorizontal;
         boolean verticalEvidenceMature =
@@ -304,9 +317,14 @@ public final class NoWebCheck implements Listener {
                             + " verticalInWeb=" + verticalInWeb
                             + " maxHorizontal=" + maximumHorizontal
                             + " movementAttribute=" + movementSpeedAttribute(player)
+                            + " sprinting=" + player.isSprinting()
+                            + " weaving=" + player.hasPotionEffect(PotionEffectType.WEAVING)
+                            + " jumping=" + jumping
+                            + " velocityImpulse=" + remainingVelocityImpulse(state, now)
                             + " setback=" + (setbackEnabled && rollback != null)
             );
         }
+        state.wasOnGround = player.isOnGround();
     }
 
     private Location findRollbackLocation(
@@ -335,9 +353,10 @@ public final class NoWebCheck implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
         PlayerState state = players.computeIfAbsent(
-                event.getPlayer().getUniqueId(), ignored -> new PlayerState()
+                event.getPlayer().getUniqueId(), ignored -> new PlayerState(event.getPlayer())
         );
         state.resetPass();
+        state.clearVelocityImpulse();
         state.lastSafeLocation = null;
         state.graceUntilNanos = System.nanoTime() + teleportGraceNanos;
         alerts.clearPending(event.getPlayer(), checkName);
@@ -345,12 +364,23 @@ public final class NoWebCheck implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
+        Player player = event.getPlayer();
         PlayerState state = players.computeIfAbsent(
-                event.getPlayer().getUniqueId(), ignored -> new PlayerState()
+                player.getUniqueId(), ignored -> new PlayerState(player)
         );
         state.resetPass();
-        state.graceUntilNanos = System.nanoTime() + velocityGraceNanos;
-        alerts.clearPending(event.getPlayer(), checkName);
+
+        Vector velocity = event.getVelocity();
+        double horizontalImpulse = Math.hypot(velocity.getX(), velocity.getZ());
+        if (Double.isFinite(horizontalImpulse) && horizontalImpulse > 0.05) {
+            state.lastVelocityXZ = Math.min(maximumImpulseSpeed, horizontalImpulse);
+            state.lastVelocityNanos = System.nanoTime();
+        } else {
+            state.clearVelocityImpulse();
+        }
+        // Knockback remains checked: predicted cobweb response is added to the
+        // movement budget instead of exempting the player for the grace window.
+        alerts.clearPending(player, checkName);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -473,14 +503,34 @@ public final class NoWebCheck implements Listener {
         return WebPointResult.OUTSIDE;
     }
 
-    private double maximumHorizontalInWeb(Player player) {
-        double sprintMultiplier = player.isSprinting() ? 1.30 : 1.0;
-        return movementSpeedAttribute(player)
-                * VANILLA_SPEED_TO_BLOCKS_PER_TICK
-                * sprintMultiplier
-                * WEB_HORIZONTAL_FACTOR
-                * horizontalToleranceMultiplier
-                + horizontalAllowance;
+    private double maximumHorizontalInWeb(
+            Player player,
+            PlayerState state,
+            long now,
+            boolean jumping
+    ) {
+        return NoWebMath.maximumHorizontalInWeb(
+                movementSpeedAttribute(player),
+                player.isSprinting(),
+                player.hasPotionEffect(PotionEffectType.WEAVING),
+                jumping,
+                remainingVelocityImpulse(state, now),
+                horizontalToleranceMultiplier,
+                horizontalAllowance,
+                jumpHorizontalAllowance
+        );
+    }
+
+    private double remainingVelocityImpulse(PlayerState state, long now) {
+        if (state.lastVelocityNanos == 0L || now < state.lastVelocityNanos
+                || now - state.lastVelocityNanos > velocityGraceNanos) {
+            state.clearVelocityImpulse();
+            return 0.0;
+        }
+
+        double elapsedTicks = (now - state.lastVelocityNanos) / 50_000_000.0;
+        return NoWebMath.decayedImpulse(
+                state.lastVelocityXZ, elapsedTicks, impulseDecayPerTick);
     }
 
     /**
@@ -578,7 +628,19 @@ public final class NoWebCheck implements Listener {
         private long graceUntilNanos;
         private long lastAlertNanos;
         private boolean wasInWeb;
+        private boolean wasOnGround;
+        private double lastVelocityXZ;
+        private long lastVelocityNanos;
         private Location lastSafeLocation;
+
+        private PlayerState(Player player) {
+            this.wasOnGround = player.isOnGround();
+        }
+
+        private void clearVelocityImpulse() {
+            lastVelocityXZ = 0.0;
+            lastVelocityNanos = 0L;
+        }
 
         private void resetPass() {
             suspiciousSamples = 0;
