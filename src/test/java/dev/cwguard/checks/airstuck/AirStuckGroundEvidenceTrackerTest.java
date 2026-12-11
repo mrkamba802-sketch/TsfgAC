@@ -150,6 +150,52 @@ class AirStuckGroundEvidenceTrackerTest {
     }
 
     @Test
+    void serverTickFallbackFlagsMissingPositionSyncWithoutClientTickEnd() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
+
+        for (long tick = 1; tick <= 25; tick++) {
+            assertFalse(tracker.observeMissingPositionHeartbeat(
+                    true, tick, 26, true, true, tick));
+        }
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 26, 26, true, true, 26));
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 27, 26, true, true, 27));
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 28, 26, true, true, 28));
+        assertTrue(tracker.observeMissingPositionHeartbeat(
+                true, 29, 26, true, true, 29));
+    }
+
+    @Test
+    void missingServerPositionDoesNotAccumulateWithoutRecentClientActivity() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 2);
+
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 40, 26, false, true, 1));
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 41, 26, false, true, 2));
+        assertFalse(tracker.observeMissingPositionHeartbeat(
+                true, 42, 26, true, true, 3));
+        assertTrue(tracker.observeMissingPositionHeartbeat(
+                true, 43, 26, true, true, 4));
+    }
+
+    @Test
+    void normalPositionHeartbeatWithinTwentyTicksDoesNotFlag() {
+        AirStuckGroundEvidenceTracker tracker =
+                new AirStuckGroundEvidenceTracker(8, 10, 40, 2);
+
+        for (long tick = 1; tick <= 60; tick++) {
+            assertFalse(tracker.observeMissingPositionHeartbeat(
+                    true, 20, 26, true, true, tick));
+        }
+    }
+
+    @Test
     void missingClientTickEndFlagsOnlyAfterStableRepeatedServerTicks() {
         AirStuckGroundEvidenceTracker tracker =
                 new AirStuckGroundEvidenceTracker(8, 10, 40, 4);
