@@ -265,7 +265,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         state.velocityDirectionZ = velocityZ;
         state.expectedMinVelXZ = expectedMinimum;
         state.velocityPathClear = true;
-        state.velocityInCobweb = inCobweb;
     }
 
     public void grantTeleportGrace(Player player) {
@@ -835,7 +834,7 @@ public final class AirStuckGroundCheck implements PacketCheck {
     }
 
     private void resetMovementState(Player player, PlayerState state) {
-        state.pendingGroundPackets = 0;
+        state.lastX = player.getX();
         state.lastY = player.getY();
         state.lastZ = player.getZ();
         state.lastSampleNanos = System.nanoTime();
@@ -930,7 +929,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         private double velocityDirectionZ;
         private double expectedMinVelXZ;
         private boolean velocityPathClear;
-        private boolean velocityInCobweb;
         private int lastPacketCount;
         private int pendingGroundPackets;
         private int pendingAirbornePackets;
