@@ -67,22 +67,22 @@ class NoWebMathTest {
     @Test
     void tightenedDefaultBudgetLeavesOnlyASmallMarginAboveVanilla() {
         double allowed = NoWebMath.maximumHorizontalInWeb(
-                0.1, false, false, false, 0.0, 1.05, 0.005, 0.025);
+                0.1, false, false, false, 0.0, 1.0, 0.002, 0.025);
 
-        assertEquals(0.0617, allowed, 1.0E-9);
-        assertTrue(0.0620 > allowed);
+        assertEquals(0.056, allowed, 1.0E-9);
+        assertTrue(0.0561 > allowed);
         assertTrue(allowed < 0.1025); // former default budget
     }
 
     @Test
     void verticalBudgetAccountsForJumpBoostAndWeaving() {
-        double normal = NoWebMath.maximumVerticalInWeb(0.14, -1, false);
-        double jumpBoostOne = NoWebMath.maximumVerticalInWeb(0.14, 0, false);
-        double jumpBoostThreeWithWeaving = NoWebMath.maximumVerticalInWeb(0.14, 2, true);
+        double normal = NoWebMath.maximumVerticalInWeb(0.11, -1, false);
+        double jumpBoostOne = NoWebMath.maximumVerticalInWeb(0.11, 0, false);
+        double jumpBoostThreeWithWeaving = NoWebMath.maximumVerticalInWeb(0.11, 2, true);
 
-        assertEquals(0.14, normal, 1.0E-9);
-        assertEquals(0.165, jumpBoostOne, 1.0E-9);
-        assertEquals(0.43, jumpBoostThreeWithWeaving, 1.0E-9);
+        assertEquals(0.11, normal, 1.0E-9);
+        assertEquals(0.135, jumpBoostOne, 1.0E-9);
+        assertEquals(0.37, jumpBoostThreeWithWeaving, 1.0E-9);
     }
 
     @Test
