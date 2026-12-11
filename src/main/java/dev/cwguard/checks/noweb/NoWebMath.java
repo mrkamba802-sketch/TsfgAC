@@ -37,7 +37,7 @@ public final class NoWebMath {
                 * tolerance;
 
         return movementBudget + allowance
-                + (jumping ? jump : 0.0)
+                + (jumping ? jump * (weaving ? 2.0 : 1.0) : 0.0)
                 + impulse * webFactor;
     }
 
