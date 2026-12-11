@@ -89,20 +89,20 @@ public final class NoWebCheck implements Listener {
         this.checkName = config.getString("check-name", "NoWeb");
 
         this.horizontalToleranceMultiplier = positive(
-                config, "horizontal-tolerance-multiplier", 1.25
+                config, "horizontal-tolerance-multiplier", 1.05
         );
         this.entryToleranceMultiplier = positive(
-                config, "entry-tolerance-multiplier", 2.2
+                config, "entry-tolerance-multiplier", 1.45
         );
-        this.horizontalAllowance = nonNegative(config, "horizontal-allowance", 0.035);
-        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.28);
-        this.severeMultiplier = positive(config, "severe-multiplier", 2.75);
+        this.horizontalAllowance = nonNegative(config, "horizontal-allowance", 0.005);
+        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.14);
+        this.severeMultiplier = positive(config, "severe-multiplier", 2.25);
         this.severeMinimumDistance = positive(
-                config, "severe-minimum-web-distance", 0.60
+                config, "severe-minimum-web-distance", 0.35
         );
         this.minimumWebTraversalFraction = Math.min(
                 0.95,
-                positive(config, "minimum-web-traversal-fraction", 0.15)
+                positive(config, "minimum-web-traversal-fraction", 0.05)
         );
         this.maximumMovementDistance = positive(
                 config, "maximum-movement-distance", 12.0
@@ -117,7 +117,7 @@ public final class NoWebCheck implements Listener {
         this.impulseDecayPerTick = Math.min(
                 1.0, Math.max(0.0, nonNegative(config, "impulse-decay-per-tick", 0.78)));
         this.jumpHorizontalAllowance = nonNegative(
-                config, "jump-horizontal-allowance", 0.05);
+                config, "jump-horizontal-allowance", 0.025);
         this.minimumEvidenceIntervalNanos = millis(
                 config, "minimum-evidence-interval-ms", 35L
         );
@@ -254,7 +254,10 @@ public final class NoWebCheck implements Listener {
                 state.wasInWeb || traversal.fraction() >= 0.55;
         // Weaving doubles the vanilla cobweb traversal factor for the full
         // movement vector, not only horizontal movement.
-        double effectiveVerticalLimit = verticalLimit
+        double jumpBoostAllowance = player.getPotionEffect(PotionEffectType.JUMP_BOOST) == null
+                ? 0.0
+                : 0.025 * (player.getPotionEffect(PotionEffectType.JUMP_BOOST).getAmplifier() + 1);
+        double effectiveVerticalLimit = (verticalLimit + jumpBoostAllowance)
                 * (player.hasPotionEffect(PotionEffectType.WEAVING) ? 2.0 : 1.0);
         boolean verticalViolation = verticalEvidenceMature
                 && verticalInWeb > effectiveVerticalLimit;
@@ -325,6 +328,8 @@ public final class NoWebCheck implements Listener {
                             + " movementAttribute=" + movementSpeedAttribute(player)
                             + " sprinting=" + player.isSprinting()
                             + " weaving=" + player.hasPotionEffect(PotionEffectType.WEAVING)
+                            + " jumpBoost=" + (player.getPotionEffect(PotionEffectType.JUMP_BOOST) == null
+                                    ? 0 : player.getPotionEffect(PotionEffectType.JUMP_BOOST).getAmplifier() + 1)
                             + " jumping=" + jumping
                             + " velocityImpulse=" + remainingVelocityImpulse(state, now)
                             + " setback=" + (setbackEnabled && rollback != null)
