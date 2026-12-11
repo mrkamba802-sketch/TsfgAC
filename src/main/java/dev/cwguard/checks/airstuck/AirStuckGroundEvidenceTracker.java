@@ -20,6 +20,8 @@ public final class AirStuckGroundEvidenceTracker {
     private int suspiciousTicks;
     private int heartbeatSuspiciousTicks;
     private int inputMismatchTicks;
+    private int clientTickFreezeTicks;
+    private long lastClientTickFreezeEvidenceTick = Long.MIN_VALUE;
     private long lastInputMismatchTick = Long.MIN_VALUE;
     private long lastEvidenceTick = Long.MIN_VALUE;
     private long lastHeartbeatEvidenceTick = Long.MIN_VALUE;
@@ -175,6 +177,47 @@ public final class AirStuckGroundEvidenceTracker {
     }
 
     /**
+     * Tracks a silent CLIENT_TICK_END stream while ping and server movement
+     * sampling remain stable. Unlike movement packets, CLIENT_TICK_END is sent
+     * every active client tick, including when a player stands still.
+     */
+    public boolean observeClientTickFreeze(
+            boolean serverSupported,
+            boolean clientTickEndMissing,
+            boolean networkStable,
+            boolean verticallyStable,
+            long serverTick
+    ) {
+        if (!serverSupported || !clientTickEndMissing
+                || !networkStable || !verticallyStable) {
+            resetClientTickFreezeEvidence();
+            return false;
+        }
+
+        if (lastClientTickFreezeEvidenceTick == serverTick) {
+            return false;
+        }
+
+        clientTickFreezeTicks++;
+        lastClientTickFreezeEvidenceTick = serverTick;
+        if (clientTickFreezeTicks < requiredHeartbeatTicks) {
+            return false;
+        }
+
+        if (lastFlagTick == Long.MIN_VALUE
+                || serverTick - lastFlagTick >= repeatFlagIntervalTicks) {
+            lastFlagTick = serverTick;
+            return true;
+        }
+        return false;
+    }
+
+    public void resetClientTickFreezeEvidence() {
+        clientTickFreezeTicks = 0;
+        lastClientTickFreezeEvidenceTick = Long.MIN_VALUE;
+    }
+
+    /**
      * Tracks a directional key state that remains active while the client keeps
      * ticking, the server sees a clear movement path, but no position update
      * reaches the server.
@@ -217,6 +260,7 @@ public final class AirStuckGroundEvidenceTracker {
         heartbeatSuspiciousTicks = 0;
         lastHeartbeatEvidenceTick = Long.MIN_VALUE;
         resetInputEvidence();
+        resetClientTickFreezeEvidence();
         lastFlagTick = Long.MIN_VALUE;
     }
 
