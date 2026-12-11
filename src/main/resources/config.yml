@@ -77,8 +77,12 @@ checks:
     required-suspicious-ticks: 8
     maximum-evidence-gap-ticks: 40
     required-heartbeat-ticks: 4
-    minimum-client-ticks-without-position: 30
+    # Position reminders are sent about once every 20 client ticks, even when idle.
+    # Wait beyond that heartbeat interval and require a stable client tick stream.
+    minimum-client-ticks-without-position: 26
     maximum-client-tick-end-gap-ms: 250
+    maximum-ping-ms: 250
+    velocity-response-ticks: 4
     required-input-mismatch-ticks: 4
     minimum-input-ticks-without-position: 8
     maximum-vertical-delta: 0.01
@@ -90,7 +94,9 @@ checks:
     grace-after-velocity-ticks: 10
     grace-after-teleport-ticks: 20
 
-    # Legitimate effects/actions are exempt rather than treated as evidence.
+    # Effects such as Speed, Slowness, Slow Falling and Weaving do not disable
+    # packet/ground synchronization checks. Only movement modes that make a
+    # grounded sample inconclusive remain exempt.
     exemptions:
       creative: true
       spectator: true
@@ -102,8 +108,6 @@ checks:
       liquids: true
       climbing: true
       powdered-snow: true
-      potion-effects: true
-      slow-falling: true
       sneaking: true
       special-blocks: true
 
@@ -207,8 +211,9 @@ checks:
     enabled: true
     check-name: "NoWeb"
 
-    # Speed potion levels and legitimate attribute modifiers are included
-    # in the effective movement-speed attribute.
+    # The effective movement-speed attribute includes Speed effects at every
+    # amplifier (including level 100) and other legitimate attribute modifiers.
+    # Weaving uses the vanilla 50% cobweb movement factor instead of 25%.
     horizontal-tolerance-multiplier: 1.25
     entry-tolerance-multiplier: 2.2
     horizontal-allowance: 0.035
@@ -228,9 +233,13 @@ checks:
     setback-enabled: true
     # Alert pacing is configured globally under alerts.cooldown-seconds.
 
-    # Teleports/velocity changes and very large discontinuities are inconclusive.
+    # Teleports and very large discontinuities are inconclusive. Knockback is
+    # modeled as a short, decaying impulse allowance rather than a full bypass.
     maximum-movement-distance: 12.0
     velocity-grace-ms: 500
+    maximum-impulse-speed: 2.0
+    impulse-decay-per-tick: 0.78
+    jump-horizontal-allowance: 0.05
     teleport-grace-ms: 1000
     minimum-evidence-interval-ms: 35
     maximum-evidence-gap-ms: 350
