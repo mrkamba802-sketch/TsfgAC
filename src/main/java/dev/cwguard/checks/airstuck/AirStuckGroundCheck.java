@@ -338,8 +338,19 @@ public final class AirStuckGroundCheck implements PacketCheck {
                 continue;
             }
 
+            // Evaluate a velocity that was sent while grounded before requiring
+            // support again: a legitimate knockback may lift the player briefly.
+            boolean velocityViolation = state.pendingVelocity
+                    && observePendingVelocity(player, state);
+
             SupportResult support = findSupport(player);
             if (support != SupportResult.SUPPORTED) {
+                if (velocityViolation) {
+                    alerts.recordViolation(player, checkName,
+                            "&7reason=&cignored-velocity-on-ground"
+                                    + " &7responseTicks=&e" + state.velocityTicks
+                                    + " &7expectedXZ=&f" + round(state.expectedMinVelXZ));
+                }
                 state.tracker.reset();
                 resetHeartbeat(state);
                 resetMovementState(player, state);
@@ -431,13 +442,9 @@ public final class AirStuckGroundCheck implements PacketCheck {
                 }
             }
 
-            if (!violation && state.pendingVelocity) {
-                boolean ignoredVelocity = observePendingVelocity(
-                        player, state, support, verticallyStable, specialMovementContext, inCobweb);
-                if (ignoredVelocity) {
-                    violation = true;
-                    evidenceType = "ignored-velocity-on-ground";
-                }
+            if (velocityViolation) {
+                violation = true;
+                evidenceType = "ignored-velocity-on-ground";
             }
 
             if (debug && serverTick - state.lastDebugTick >= 60L) {
@@ -766,21 +773,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
         state.inputShift = false;
     }
 
-    private boolean observePendingVelocity(
-            Player player,
-            PlayerState state,
-            SupportResult support,
-            boolean verticallyStable,
-            boolean specialMovementContext,
-            boolean inCobweb
-    ) {
+    private boolean observePendingVelocity(Player player, PlayerState state) {
         if (!state.pendingVelocity) {
-            return false;
-        }
-
-        if (support != SupportResult.SUPPORTED || !verticallyStable
-                || (specialMovementContext && !inCobweb)) {
-            state.pendingVelocity = false;
             return false;
         }
 
@@ -798,6 +792,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
             return false;
         }
 
+        // Recheck the direction for obstructions at the player's current
+        // location. A wall/entity collision makes the impulse inconclusive.
         boolean clearPath = state.velocityPathClear
                 && hasClearMovementPath(player,
                         state.velocityDirectionX, state.velocityDirectionZ);
