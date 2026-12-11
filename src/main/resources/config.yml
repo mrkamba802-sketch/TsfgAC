@@ -76,8 +76,9 @@ checks:
     required-suspicious-ticks: 8
     maximum-evidence-gap-ticks: 40
     required-heartbeat-ticks: 4
-    # Position reminders are sent about once every 20 client ticks, even when idle.
-    # Wait beyond that heartbeat interval and require a stable client tick stream.
+    # Vanilla position reminders are sent about every 20 client ticks, even when idle.
+    # The check uses client ticks when available and a server-tick fallback if they stop.
+    # A missing heartbeat also requires recent inbound activity and stable low ping.
     minimum-client-ticks-without-position: 26
     maximum-client-tick-end-gap-ms: 250
     maximum-ping-ms: 250
