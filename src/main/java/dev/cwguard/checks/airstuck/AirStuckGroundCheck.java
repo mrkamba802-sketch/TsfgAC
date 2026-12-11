@@ -351,8 +351,12 @@ public final class AirStuckGroundCheck implements PacketCheck {
                                     + " &7responseTicks=&e" + state.velocityTicks
                                     + " &7expectedXZ=&f" + round(state.expectedMinVelXZ));
                 }
+                boolean velocityStillPending = state.pendingVelocity;
                 state.tracker.reset();
                 resetHeartbeat(state);
+                // Keep the short knockback observation alive if the impulse
+                // itself temporarily lifted the player off the support block.
+                state.pendingVelocity = velocityStillPending;
                 resetMovementState(player, state);
                 continue;
             }
