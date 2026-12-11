@@ -89,13 +89,13 @@ public final class NoWebCheck implements Listener {
         this.checkName = config.getString("check-name", "NoWeb");
 
         this.horizontalToleranceMultiplier = positive(
-                config, "horizontal-tolerance-multiplier", 1.05
+                config, "horizontal-tolerance-multiplier", 1.0
         );
         this.entryToleranceMultiplier = positive(
                 config, "entry-tolerance-multiplier", 1.45
         );
-        this.horizontalAllowance = nonNegative(config, "horizontal-allowance", 0.005);
-        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.14);
+        this.horizontalAllowance = nonNegative(config, "horizontal-allowance", 0.002);
+        this.verticalLimit = positive(config, "vertical-limit-per-tick", 0.11);
         this.severeMultiplier = positive(config, "severe-multiplier", 2.25);
         this.severeMinimumDistance = positive(
                 config, "severe-minimum-web-distance", 0.35
@@ -113,7 +113,7 @@ public final class NoWebCheck implements Listener {
         this.velocityGraceNanos = millis(config, "velocity-grace-ms", 500L);
         this.teleportGraceNanos = millis(config, "teleport-grace-ms", 1_000L);
         this.maximumImpulseSpeed = Math.min(
-                4.0, positive(config, "maximum-impulse-speed", 2.0));
+                4.0, positive(config, "maximum-impulse-speed", 3.5));
         this.impulseDecayPerTick = Math.min(
                 1.0, Math.max(0.0, nonNegative(config, "impulse-decay-per-tick", 0.78)));
         this.jumpHorizontalAllowance = nonNegative(
