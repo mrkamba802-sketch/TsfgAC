@@ -166,10 +166,13 @@ public final class NoWebCheck implements Listener {
         PlayerState state = players.computeIfAbsent(
                 player.getUniqueId(), ignored -> new PlayerState(player)
         );
+        boolean wasOnGround = state.wasOnGround;
+        // Update this on every movement event, including movement outside webs,
+        // so a later jump into a cobweb cannot use stale ground state.
+        state.wasOnGround = player.isOnGround();
 
         if (!event.hasChangedPosition()) {
             // Looking around while standing still is not NoWeb evidence.
-            state.wasOnGround = player.isOnGround();
             state.resetPass();
             alerts.clearPending(player, checkName);
             return;
@@ -242,23 +245,26 @@ public final class NoWebCheck implements Listener {
         // Momentum on the first boundary-crossing segment is expected. Use a
         // larger allowance there, then a strict threshold once already in web.
         double entryMultiplier = state.wasInWeb ? 1.0 : entryToleranceMultiplier;
-        boolean jumping = dy > 0.0 && state.wasOnGround;
-        state.wasOnGround = player.isOnGround();
+        boolean jumping = dy > 0.0 && wasOnGround;
         double maximumHorizontal = maximumHorizontalInWeb(player, state, now, jumping)
                 * entryMultiplier;
 
         boolean horizontalViolation = horizontalInWeb > maximumHorizontal;
         boolean verticalEvidenceMature =
                 state.wasInWeb || traversal.fraction() >= 0.55;
+        // Weaving doubles the vanilla cobweb traversal factor for the full
+        // movement vector, not only horizontal movement.
+        double effectiveVerticalLimit = verticalLimit
+                * (player.hasPotionEffect(PotionEffectType.WEAVING) ? 2.0 : 1.0);
         boolean verticalViolation = verticalEvidenceMature
-                && verticalInWeb > verticalLimit;
+                && verticalInWeb > effectiveVerticalLimit;
 
         boolean suspicious = horizontalViolation || verticalViolation;
         boolean severe = (horizontalInWeb >= severeMinimumDistance
                     && horizontalInWeb > maximumHorizontal * severeMultiplier)
                 || (verticalEvidenceMature
                     && verticalInWeb >= severeMinimumDistance
-                    && verticalInWeb > verticalLimit * severeMultiplier);
+                    && verticalInWeb > effectiveVerticalLimit * severeMultiplier);
 
         state.wasInWeb = true;
 
@@ -314,6 +320,7 @@ public final class NoWebCheck implements Listener {
                             + " webFraction=" + traversal.fraction()
                             + " horizontalInWeb=" + horizontalInWeb
                             + " verticalInWeb=" + verticalInWeb
+                            + " maxVertical=" + effectiveVerticalLimit
                             + " maxHorizontal=" + maximumHorizontal
                             + " movementAttribute=" + movementSpeedAttribute(player)
                             + " sprinting=" + player.isSprinting()
