@@ -90,7 +90,6 @@ checks:
     maximum-sample-interval-ms: 150
     support-tolerance: 0.08
     support-surface-epsilon: 0.02
-    grace-after-velocity-ticks: 10
     grace-after-teleport-ticks: 20
 
     # Effects such as Speed, Slowness, Slow Falling and Weaving do not disable
