@@ -179,8 +179,10 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"required-suspicious-ticks", 8},
             {"maximum-evidence-gap-ticks", 40},
             {"required-heartbeat-ticks", 4},
-            {"minimum-client-ticks-without-position", 30},
+            {"minimum-client-ticks-without-position", 26},
             {"maximum-client-tick-end-gap-ms", 250},
+            {"maximum-ping-ms", 250},
+            {"velocity-response-ticks", 4},
             {"required-input-mismatch-ticks", 4},
             {"minimum-input-ticks-without-position", 8},
             {"maximum-vertical-delta", 0.01},
@@ -201,8 +203,6 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"exemptions.liquids", true},
             {"exemptions.climbing", true},
             {"exemptions.powdered-snow", true},
-            {"exemptions.potion-effects", true},
-            {"exemptions.slow-falling", true},
             {"exemptions.sneaking", true},
             {"exemptions.special-blocks", true},
             {"debug.enabled", false}
@@ -211,6 +211,15 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             String key = (String) setting[0];
             if (!airStuckGroundConfig.contains(key)) {
                 airStuckGroundConfig.set(key, setting[1]);
+                airStuckGroundConfigChanged = true;
+            }
+        }
+        // These legacy blanket exemptions are no longer valid: potion effects
+        // do not stop the client from sending ground/position synchronization.
+        for (String obsolete : new String[]{
+                "exemptions.potion-effects", "exemptions.slow-falling"}) {
+            if (airStuckGroundConfig.contains(obsolete)) {
+                airStuckGroundConfig.set(obsolete, null);
                 airStuckGroundConfigChanged = true;
             }
         }
