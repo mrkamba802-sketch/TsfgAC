@@ -44,7 +44,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
     private final int requiredInputMismatchTicks;
     private final int minimumInputTicksWithoutPosition;
     private final int repeatFlagIntervalTicks;
-    private final int velocityGraceTicks;
     private final int velocityResponseTicks;
     private final int maximumPingMillis;
     private final int teleportGraceTicks;
@@ -101,7 +100,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
                 config.getInt("minimum-input-ticks-without-position", 8), 3, 40);
         this.repeatFlagIntervalTicks = clamp(
                 config.getInt("repeat-flag-interval-ticks", 60), 20, 600);
-        this.velocityGraceTicks = clamp(config.getInt("grace-after-velocity-ticks", 10), 0, 60);
         this.velocityResponseTicks = clamp(config.getInt("velocity-response-ticks", 4), 2, 8);
         this.maximumPingMillis = clamp(config.getInt("maximum-ping-ms", 250), 50, 1000);
         this.teleportGraceTicks = clamp(config.getInt("grace-after-teleport-ticks", 20), 0, 100);
@@ -217,6 +215,13 @@ public final class AirStuckGroundCheck implements PacketCheck {
      * response so legitimate damping is not mistaken for an ignored velocity.
      */
     public void recordVelocity(Player player, Vector velocity) {
+        // Only a velocity event on a supported, grounded player is relevant.
+        // Airborne/unknown samples do not suspend the ordinary ground checks.
+        if (player.isDead() || player.isSleeping() || !isEligible(player)
+                || findSupport(player) != SupportResult.SUPPORTED) {
+            return;
+        }
+
         PlayerState state = players.computeIfAbsent(
                 player.getUniqueId(), ignored -> new PlayerState(player, newTracker()));
         state.tracker.reset();
@@ -224,13 +229,6 @@ public final class AirStuckGroundCheck implements PacketCheck {
         state.inputStartTick = Long.MIN_VALUE;
         resetMovementState(player, state);
         state.pendingVelocity = false;
-
-        if (player.isDead() || player.isSleeping() || !isEligible(player)
-                || findSupport(player) != SupportResult.SUPPORTED) {
-            state.graceTicks = Math.max(state.graceTicks, velocityGraceTicks);
-            resetHeartbeat(state);
-            return;
-        }
 
         double velocityX = velocity.getX();
         double velocityZ = velocity.getZ();
@@ -590,9 +588,8 @@ public final class AirStuckGroundCheck implements PacketCheck {
         if (ignorePowderedSnow && player.isInPowderedSnow()) {
             return false;
         }
-        if (ignoreSneaking && player.isSneaking()) {
-            return false;
-        }
+        // Sneaking does not suppress packet synchronization checks. It only
+        // prevents the directional-input heuristic from considering Shift.
         return true;
     }
 
