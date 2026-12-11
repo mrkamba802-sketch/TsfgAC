@@ -40,7 +40,6 @@ checks:
     support-tolerance: 0.08
     support-surface-epsilon: 0.02
 
-    grace-after-velocity-ticks: 10
     grace-after-teleport-ticks: 20
     grace-after-respawn-ticks: 20
 
