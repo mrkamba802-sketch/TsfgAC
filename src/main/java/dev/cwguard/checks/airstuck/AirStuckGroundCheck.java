@@ -410,11 +410,18 @@ public final class AirStuckGroundCheck implements PacketCheck {
                             maximumClientTickEndGapNanos * 4L);
             long serverTicksWithoutPosition = Math.max(
                     0L, serverTick - state.lastPositionServerTick);
+            // Prefer client ticks while their stream is present, because the
+            // client may tick slower than the server. Fall back to server ticks
+            // when a cheat has stopped sending CLIENT_TICK_END.
+            long ticksWithoutPosition = clientTickStreamActive
+                    ? state.clientTicksSincePositionPacket
+                    : serverTicksWithoutPosition;
+
             String evidenceType = violation ? "ground-state-mismatch" : "";
             if (!violation) {
                 boolean heartbeatViolation = state.tracker.observeMissingPositionHeartbeat(
                         true,
-                        serverTicksWithoutPosition,
+                        ticksWithoutPosition,
                         minimumClientTicksWithoutPosition,
                         networkStable && recentClientActivity,
                         verticallyStable,
@@ -452,7 +459,7 @@ public final class AirStuckGroundCheck implements PacketCheck {
             boolean clearPath = directionalInput && hasClearMovementPath(player, state);
             boolean inputSuppressionCandidate = !specialMovementContext
                     && recentClientActivity
-                    && serverTicksWithoutPosition >= minimumInputTicksWithoutPosition
+                    && ticksWithoutPosition >= minimumInputTicksWithoutPosition
                     && directionalInput
                     && horizontalStable
                     && verticallyStable
