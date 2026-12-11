@@ -177,6 +177,25 @@ public final class AirStuckGroundEvidenceTracker {
     }
 
     /**
+     * Counts a missing position heartbeat using server ticks as an independent
+     * clock. This still works when a client suppresses CLIENT_TICK_END.
+     */
+    public boolean observeMissingPositionHeartbeat(
+            boolean serverSupported,
+            long serverTicksWithoutPosition,
+            int minimumServerTicksWithoutPosition,
+            boolean inboundActivity,
+            boolean verticallyStable,
+            long serverTick
+    ) {
+        boolean heartbeatMissing = inboundActivity
+                && minimumServerTicksWithoutPosition > 0
+                && serverTicksWithoutPosition >= minimumServerTicksWithoutPosition;
+        return observeMissingPositionHeartbeat(
+                serverSupported, heartbeatMissing, verticallyStable, serverTick);
+    }
+
+    /**
      * Tracks a silent CLIENT_TICK_END stream while ping and server movement
      * sampling remain stable. Unlike movement packets, CLIENT_TICK_END is sent
      * every active client tick, including when a player stands still.
