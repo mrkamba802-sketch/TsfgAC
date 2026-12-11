@@ -191,7 +191,6 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
             {"maximum-sample-interval-ms", 150},
             {"support-tolerance", 0.08},
             {"support-surface-epsilon", 0.02},
-            {"grace-after-velocity-ticks", 10},
             {"grace-after-teleport-ticks", 20},
             {"exemptions.creative", true},
             {"exemptions.spectator", true},
@@ -217,7 +216,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         // These legacy blanket exemptions are no longer valid: potion effects
         // do not stop the client from sending ground/position synchronization.
         for (String obsolete : new String[]{
-                "exemptions.potion-effects", "exemptions.slow-falling"}) {
+                "exemptions.potion-effects", "exemptions.slow-falling",
+                "grace-after-velocity-ticks"}) {
             if (airStuckGroundConfig.contains(obsolete)) {
                 airStuckGroundConfig.set(obsolete, null);
                 airStuckGroundConfigChanged = true;
