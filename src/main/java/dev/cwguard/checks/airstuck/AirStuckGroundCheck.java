@@ -410,13 +410,15 @@ public final class AirStuckGroundCheck implements PacketCheck {
                             maximumClientTickEndGapNanos * 4L);
             long serverTicksWithoutPosition = Math.max(
                     0L, serverTick - state.lastPositionServerTick);
-            boolean heartbeatMissing = networkStable && recentClientActivity
-                    && serverTicksWithoutPosition >= minimumClientTicksWithoutPosition;
-
             String evidenceType = violation ? "ground-state-mismatch" : "";
             if (!violation) {
                 boolean heartbeatViolation = state.tracker.observeMissingPositionHeartbeat(
-                        true, heartbeatMissing, verticallyStable, serverTick
+                        true,
+                        serverTicksWithoutPosition,
+                        minimumClientTicksWithoutPosition,
+                        networkStable && recentClientActivity,
+                        verticallyStable,
+                        serverTick
                 );
                 if (heartbeatViolation) {
                     violation = true;
