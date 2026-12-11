@@ -45,13 +45,13 @@ public final class PlayerStateListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
         if (airStuckCheck != null) {
             airStuckCheck.grantVelocityGrace(event.getPlayer());
         }
         if (airStuckGroundCheck != null) {
-            airStuckGroundCheck.grantVelocityGrace(event.getPlayer());
+            airStuckGroundCheck.recordVelocity(event.getPlayer(), event.getVelocity());
         }
         if (noFallCheck != null) {
             // Any server-applied impulse is treated as an inconclusive movement transition.
