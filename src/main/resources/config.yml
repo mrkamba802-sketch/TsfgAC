@@ -212,19 +212,21 @@ checks:
     # The effective movement-speed attribute includes Speed effects at every
     # amplifier (including level 100) and other legitimate attribute modifiers.
     # Weaving uses the vanilla 50% cobweb movement factor instead of 25%.
-    horizontal-tolerance-multiplier: 1.25
-    entry-tolerance-multiplier: 2.2
-    horizontal-allowance: 0.035
+    # Tight movement budget: only a small numerical margin remains above
+    # vanilla web movement after Speed, sprint, Weaving, jump and impulses.
+    horizontal-tolerance-multiplier: 1.05
+    entry-tolerance-multiplier: 1.45
+    horizontal-allowance: 0.005
 
     # Vertical movement is checked separately. The first contact segment is
     # lenient to account for momentum before the player enters the web.
-    vertical-limit-per-tick: 0.28
-    minimum-web-traversal-fraction: 0.15
+    vertical-limit-per-tick: 0.14
+    minimum-web-traversal-fraction: 0.05
 
     # Severe movement is flagged immediately; ordinary suspicious movement
     # needs multiple movement samples.
-    severe-multiplier: 2.75
-    severe-minimum-web-distance: 0.60
+    severe-multiplier: 2.25
+    severe-minimum-web-distance: 0.35
     required-suspicious-samples: 2
 
     # A confirmed bypass is rolled back to the last safe position.
@@ -237,7 +239,7 @@ checks:
     velocity-grace-ms: 500
     maximum-impulse-speed: 2.0
     impulse-decay-per-tick: 0.78
-    jump-horizontal-allowance: 0.05
+    jump-horizontal-allowance: 0.025
     teleport-grace-ms: 1000
     minimum-evidence-interval-ms: 35
     maximum-evidence-gap-ms: 350
