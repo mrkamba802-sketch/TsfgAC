@@ -215,13 +215,13 @@ checks:
     # Weaving uses the vanilla 50% cobweb movement factor instead of 25%.
     # Tight movement budget: only a small numerical margin remains above
     # vanilla web movement after Speed, sprint, Weaving, jump and impulses.
-    horizontal-tolerance-multiplier: 1.05
+    horizontal-tolerance-multiplier: 1.0
     entry-tolerance-multiplier: 1.45
-    horizontal-allowance: 0.005
+    horizontal-allowance: 0.002
 
     # Vertical movement is checked separately. The first contact segment is
     # lenient to account for momentum before the player enters the web.
-    vertical-limit-per-tick: 0.14
+    vertical-limit-per-tick: 0.11
     minimum-web-traversal-fraction: 0.05
 
     # Severe movement is flagged immediately; ordinary suspicious movement
@@ -238,7 +238,7 @@ checks:
     # modeled as a short, decaying impulse allowance rather than a full bypass.
     maximum-movement-distance: 12.0
     velocity-grace-ms: 500
-    maximum-impulse-speed: 2.0
+    maximum-impulse-speed: 3.5
     impulse-decay-per-tick: 0.78
     jump-horizontal-allowance: 0.025
     teleport-grace-ms: 1000
