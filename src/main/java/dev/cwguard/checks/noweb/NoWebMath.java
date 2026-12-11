@@ -41,6 +41,18 @@ public final class NoWebMath {
                 + impulse * webFactor;
     }
 
+    public static double maximumVerticalInWeb(
+            double baseLimit,
+            int jumpBoostAmplifier,
+            boolean weaving
+    ) {
+        double base = finiteNonNegative(baseLimit, 0.0);
+        double jumpBoost = jumpBoostAmplifier < 0
+                ? 0.0
+                : 0.025 * (jumpBoostAmplifier + 1.0);
+        return (base + jumpBoost) * (weaving ? 2.0 : 1.0);
+    }
+
     public static double decayedImpulse(
             double initialImpulse,
             double elapsedTicks,
