@@ -13,8 +13,8 @@ alerts:
   # Each violation count is queued and sent separately in order.
   # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
   cooldown-seconds: 3.0
-  # Supported placeholders: {player}, {check}, {details}, {violations}
-  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}"
+  # Supported placeholders: {player}, {check}, {violations}
+  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
 
 holograms:
   enabled: true

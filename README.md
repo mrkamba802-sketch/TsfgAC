@@ -8,7 +8,7 @@ CWguard is an experimental server-side anti-cheat plugin by **ClacyWorld** for P
 - Plugin author: `ClacyWorld`
 - Packet layer: **PacketEvents 2.14.0** (`packetevents-spigot`)
 - Implemented checks: `AirStuck`, `AirStuck-Ground`, `Scaffold`, `NoFall`, `NoWeb`, `NoSlow`, `WallHit`, `Reach`, `Velocity`, `ClickPearl`, `FakeHit`, `Aim-A`, `Aim-B`, `Aim-C`, `Aim AI`, `InvHit`
-- Staff alerts are configurable and rate-limited per player + check (default: 3 seconds); `{details}` shows check-specific measurements.
+- Staff alerts are configurable and rate-limited per player + check (default: 3 seconds).
 - Every violation count is queued and sent in order: x1, x2, x3, x4; counts are not coalesced.
 - AirStuck can return a flagged player to the last server-confirmed grounded position. AirStuck-Ground is a separate alert-only check for ground-state mismatch, missing position heartbeats, client tick-end freezes, directional input suppression on a clear path, and ignored grounded knockback (with cobweb/Weaving damping modeled).
 - NoFall has a configurable rise/descent correction and applies fall-source damage after a confirmed landing.

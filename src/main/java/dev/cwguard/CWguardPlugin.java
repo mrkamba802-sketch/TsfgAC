@@ -41,8 +41,8 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
 
     private static final Pattern BOT_DURATION_PATTERN = Pattern.compile("^(\\d+)([smh])$", Pattern.CASE_INSENSITIVE);
     private static final long MAX_MANUAL_BOT_DURATION_SECONDS = 7L * 24L * 60L * 60L;
-    private static final String ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}";
-    private static final String OLD_ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
+    private static final String ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}";
+    private static final String PREVIOUS_ALERT_FORMAT = "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7{details} &8| &7VL: &f{violations}";
 
     private AlertManager alertManager;
     private ViolationHologramManager hologramManager;
@@ -83,7 +83,7 @@ public final class CWguardPlugin extends JavaPlugin implements org.bukkit.comman
         String configuredAlertFormat = alertConfig.getString("format");
         if (configuredAlertFormat == null
                 || isLegacyAlertFormat(configuredAlertFormat)
-                || configuredAlertFormat.equals(OLD_ALERT_FORMAT)) {
+                || configuredAlertFormat.equals(PREVIOUS_ALERT_FORMAT)) {
             alertConfig.set("format", ALERT_FORMAT);
             saveConfig();
         }
