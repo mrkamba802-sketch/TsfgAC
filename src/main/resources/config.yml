@@ -1,0 +1,530 @@
+# CWguard by ClacyWorld
+# All distances are measured in Minecraft blocks.
+# Tick values are server ticks (20 ticks ~= 1 second at 20 TPS).
+
+general:
+  debug: false
+  # Punishment behavior is controlled separately under each check.
+
+alerts:
+  enabled: true
+  permission: "cwguard.alerts"
+  send-to-console: true
+  # Each violation count is queued and sent separately in order.
+  # Example: x1 immediately, x2 after 3 seconds, x3 after another 3 seconds.
+  cooldown-seconds: 3.0
+  # Supported placeholders: {player}, {check}, {violations}
+  format: "&8[&bCWguard&8] &f{player} &7→ &c{check} &8| &7VL: &f{violations}"
+
+holograms:
+  enabled: true
+  permission: "cwguard.holo"
+  format: "&c{check} &8| &fVL: {violations}"
+  update-interval-ticks: 10
+
+checks:
+  air-stuck:
+    enabled: true
+    check-name: "AirStuck"
+
+    minimum-still-ticks: 8
+    minimum-airborne-ticks: 4
+    repeat-flag-interval-ticks: 20
+
+    vertical-delta-epsilon: 0.0001
+    horizontal-motion-threshold: 0.01
+    full-stationary-distance: 0.0001
+    downward-evidence-delta: 0.02
+    minimum-fall-distance: 0.25
+
+    support-tolerance: 0.08
+    support-surface-epsilon: 0.02
+
+    grace-after-teleport-ticks: 20
+    grace-after-respawn-ticks: 20
+
+    maximum-sample-interval-ms: 150
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      levitation: true
+      slow-falling: true
+      no-gravity: true
+      special-blocks: true
+
+    # Send players suspected of AirStuck back to the last server-confirmed
+    # position where they were standing before the jump.
+    punishment:
+      return-to-jump-origin: true
+
+    debug:
+      enabled: false
+
+  air-stuck-ground:
+    enabled: true
+    check-name: "AirStuck-Ground"
+
+    required-suspicious-ticks: 8
+    maximum-evidence-gap-ticks: 40
+    required-heartbeat-ticks: 4
+    # Vanilla position reminders are sent about every 20 client ticks, even when idle.
+    # The check uses client ticks when available and a server-tick fallback if they stop.
+    # A missing heartbeat also requires recent inbound activity and stable low ping.
+    minimum-client-ticks-without-position: 26
+    maximum-client-tick-end-gap-ms: 250
+    maximum-ping-ms: 250
+    velocity-response-ticks: 4
+    required-input-mismatch-ticks: 4
+    minimum-input-ticks-without-position: 8
+    maximum-vertical-delta: 0.01
+    maximum-vertical-velocity: 0.03
+    repeat-flag-interval-ticks: 60
+    maximum-sample-interval-ms: 150
+    support-tolerance: 0.08
+    support-surface-epsilon: 0.02
+    grace-after-teleport-ticks: 20
+
+    # Effects such as Speed, Slowness, Slow Falling and Weaving do not disable
+    # packet/ground synchronization checks. Only movement modes that make a
+    # grounded sample inconclusive remain exempt.
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      vehicles: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      liquids: true
+      climbing: true
+      powdered-snow: true
+      sneaking: true
+      special-blocks: true
+
+    debug:
+      enabled: false
+
+  scaffold:
+    enabled: true
+    check-name: "Scaffold"
+
+    # Require six consecutive placements with multiple independent signals:
+    # rapid cadence, player movement, blocks near the feet and a view angle
+    # significantly away from the support block. Sneaking/downward bridging
+    # and special movement contexts are excluded.
+    required-placements: 6
+    evidence-window-ms: 1400
+    maximum-horizontal-distance: 1.35
+    minimum-feet-gap: -0.15
+    maximum-feet-gap: 1.05
+    minimum-forward-projection: -0.05
+    maximum-forward-projection: 1.30
+    maximum-lateral-offset: 0.85
+    minimum-horizontal-motion: 0.08
+    maximum-pitch: 52.0
+    minimum-view-angle-degrees: 55.0
+
+    # Only the confirming placement is cancelled; the player is returned to
+    # the last safe position saved before the suspicious sequence.
+    setback-enabled: true
+
+    debug:
+      enabled: false
+
+  no-fall:
+    enabled: true
+    check-name: "NoFall"
+
+    # Require a meaningful fall before inspecting grounded claims.
+    # Vanilla fall damage begins after the safe-fall distance; this threshold
+    # is intentionally slightly above that to avoid tiny edge/step cases.
+    minimum-fall-distance: 3.5
+    downward-step-epsilon: 0.002
+    upward-reset-threshold: 0.08
+
+    # Count distinct server ticks, not raw packets, to avoid packet-rate bias.
+    minimum-airborne-ticks: 5
+    required-ground-claims: 2
+
+    # Exact server collision-shape support tolerance around the player's feet.
+    support-tolerance: 0.10
+    support-surface-epsilon: 0.025
+
+    grace-after-velocity-ticks: 12
+    grace-after-teleport-ticks: 20
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight-allowed: true
+      vehicles: true
+      liquids: true
+      powdered-snow: true
+      climbing: true
+      gliding: true
+      swimming: true
+      riptiding: true
+      levitation: true
+      slow-falling: true
+      mitigation-blocks: true
+      no-gravity: true
+
+    # Blocks/fluids treated as a fall-damage mitigation context.
+    # Slime/honey are also checked via exact support collision shapes.
+    mitigation-blocks:
+      - COBWEB
+      - SLIME_BLOCK
+      - HONEY_BLOCK
+      - HAY_BLOCK
+      - POWDER_SNOW
+      - BUBBLE_COLUMN
+      - SWEET_BERRY_BUSH
+      - SCAFFOLDING
+      - WATER
+      - LAVA
+
+    # On a confirmed NoFall flag, repeatedly lift the player, then force a
+    # controlled descent and apply a FALL damage source on a real landing.
+    punishment:
+      enabled: true
+      rise-ticks: 8
+      rise-per-tick: 0.8
+      fall-step-per-tick: 0.75
+      maximum-fall-ticks: 160
+      damage-multiplier: 1.0
+      maximum-damage: 20.0
+
+    debug:
+      enabled: false
+
+  no-web:
+    enabled: true
+    check-name: "NoWeb"
+
+    # The effective movement-speed attribute includes Speed effects at every
+    # amplifier (including level 100) and other legitimate attribute modifiers.
+    # Weaving uses the vanilla 50% cobweb movement factor instead of 25%.
+    # Tight movement budget: only a small numerical margin remains above
+    # vanilla web movement after Speed, sprint, Weaving, jump and impulses.
+    horizontal-tolerance-multiplier: 1.0
+    entry-tolerance-multiplier: 1.45
+    horizontal-allowance: 0.002
+
+    # Vertical movement is checked separately. The first contact segment is
+    # lenient to account for momentum before the player enters the web.
+    vertical-limit-per-tick: 0.11
+    minimum-web-traversal-fraction: 0.05
+
+    # Severe movement is flagged immediately; ordinary suspicious movement
+    # needs multiple movement samples.
+    severe-multiplier: 2.25
+    severe-minimum-web-distance: 0.35
+    required-suspicious-samples: 2
+
+    # A confirmed bypass is rolled back to the last safe position.
+    setback-enabled: true
+    # Alert pacing is configured globally under alerts.cooldown-seconds.
+
+    # Teleports and very large discontinuities are inconclusive. Knockback is
+    # modeled as a short, decaying impulse allowance rather than a full bypass.
+    maximum-movement-distance: 12.0
+    velocity-grace-ms: 500
+    maximum-impulse-speed: 3.5
+    impulse-decay-per-tick: 0.78
+    jump-horizontal-allowance: 0.025
+    teleport-grace-ms: 1000
+    minimum-evidence-interval-ms: 35
+    maximum-evidence-gap-ms: 350
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      swimming: true
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
+
+  no-slow:
+    enabled: true
+    check-name: "NoSlow"
+
+    # Vanilla item-use slowdown is modeled as a fraction of normal movement.
+    # Speed potion levels are included through the effective movement attribute.
+    vanilla-slowdown-factor: 0.20
+    movement-tolerance-multiplier: 1.25
+    base-allowance: 0.012
+
+    # Small local allowances for sprinting and airborne/jump movement.
+    sprint-allowance-multiplier: 1.25
+    airborne-allowance-multiplier: 1.20
+    # Tiny additive margin only while standing on ice-type blocks.
+    ice-extra-allowance: 0.008
+
+    # Water uses a slightly tighter baseline than before. Real movement
+    # bonuses from Depth Strider and Dolphin's Grace are accounted for below.
+    water-allowance-multiplier: 1.08
+    water-current-allowance: 0.015
+    # Maximum extra allowance at WATER_MOVEMENT_EFFICIENCY=1 (Depth Strider III).
+    water-efficiency-allowance-multiplier: 1.35
+    # Dolphin's Grace is a strong vanilla swimming bonus; Depth Strider stacks
+    # with it, so it receives a separate, bounded allowance.
+    dolphins-grace-allowance-multiplier: 2.5
+    dolphins-grace-depth-strider-allowance-multiplier: 6.9
+
+    # While NoSlow suspicion is active, food/drink consumption is cancelled.
+    block-eating-while-suspicious: true
+
+    # Ice retains momentum through its slipperiness; the check predicts that
+    # momentum rather than disabling NoSlow on ice.
+    maximum-sample-movement: 2.5
+
+    # Explosion and hit impulses seed a decaying motion model; they are not
+    # a blanket bypass. Impulse speed is clamped before entering the model.
+    maximum-impulse-speed: 2.0
+    impulse-model-ticks: 12
+
+    # Wait through initial sprint momentum, then require consistent excess
+    # movement over multiple server ticks before interrupting food use.
+    required-suspicious-ticks: 5
+    minimum-food-use-ticks: 28
+    fast-use-retry-lock-ticks: 10
+    alert-cooldown-ms: 3000
+
+    exemptions:
+      creative: true
+      spectator: true
+      flight: true
+      gliding: true
+      riptiding: true
+      vehicles: true
+      # Legacy swimming/liquid exemptions do not disable water detection.
+      swimming: false
+      liquids: true
+      climbing: true
+      levitation: true
+      no-gravity: true
+
+    debug:
+      enabled: false
+
+  wall-hit:
+    enabled: true
+    check-name: "WallHit"
+
+    # Cancel every fully occluded melee hit. Send an alert only after this
+    # many blocked attempts occur within the configured suspicion window.
+    required-blocked-hits: 3
+    suspicion-window-ms: 2000
+
+    # Small endpoint padding keeps a target touching a wall from being
+    # mistaken for a wall obstruction. The actual block collision shape is used.
+    ray-end-padding: 0.025
+    maximum-check-distance: 6.0
+
+    exemptions:
+      spectator: true
+
+    debug:
+      enabled: false
+
+  fake-hit:
+    enabled: true
+    check-name: "FakeHit"
+
+    # A random chance between these limits is rolled after a melee attack packet.
+    minimum-spawn-chance: 0.15
+    maximum-spawn-chance: 0.20
+
+    # One visible client-only player follows the attacker just behind them.
+    # It has no server-side entity, AI, collision, or real-world hitbox.
+    # Automatic spawns last 5 seconds (100 ticks at 20 TPS).
+    # The manual /cwguard spawn bot command can override this lifetime.
+    lifetime-ticks: 100
+    maximum-fake-ping-ms: 120
+
+    debug:
+      enabled: false
+
+  reach:
+    enabled: true
+    check-name: "Reach"
+    # Uses ENTITY_INTERACTION_RANGE plus a small edge tolerance.
+    tolerance: 0.25
+    # The suspicious hit is cancelled immediately; alerts require repetition.
+    required-suspicious-hits: 2
+    suspicion-window-ms: 1500
+    exemptions:
+      spectator: true
+    debug:
+      enabled: false
+
+  velocity:
+    enabled: true
+    check-name: "Velocity"
+    # Only evaluate direct melee knockback while the player is grounded.
+    minimum-horizontal-impulse: 0.20
+    sample-ticks: 3
+    expected-displacement-multiplier: 1.25
+    minimum-opposing-initial-speed: 0.06
+    # Any horizontal movement above this amount makes the sample inconclusive.
+    maximum-horizontal-displacement: 0.08
+    # Flag only an almost complete absence of knockback response.
+    minimum-response-ratio: 0.01
+    required-suspicious-events: 8
+    evidence-window-ms: 20000
+    debug:
+      enabled: false
+
+  click-pearl:
+    enabled: true
+    check-name: "ClickPearl"
+    # Only reject an almost-instant use after selecting a pearl hotbar slot.
+    minimum-held-time-ms: 50
+    # Reject main-hand throws immediately after a pearl-related inventory swap.
+    inventory-click-window-ms: 150
+    # Track rapid slot-change sequences around pearl selection.
+    rapid-slot-swap-window-ms: 300
+    # Coalesce repeated blocked attempts so staff alerts cannot accumulate.
+    alert-cooldown-ms: 5000
+    allow-offhand: true
+    debug:
+      enabled: false
+
+  aim-a:
+    enabled: true
+    check-name: "Aim-A"
+
+    # GCD checks how consistently rotation deltas fit a legal Minecraft mouse
+    # sensitivity step. Require enough samples and repeated low-fit windows.
+    # A low fit is a suspicion signal, not standalone proof of aim assistance.
+    gcd:
+      enabled: true
+      minimum-samples: 36
+      evaluate-every-samples: 8
+      required-failed-windows: 2
+      minimum-fit-ratio: 0.78
+
+    # SNAP requires a large one-packet turn followed by an attack that lands
+    # very close to a real living target. Repeated snaps across targets are
+    # required before recording a violation.
+    snap:
+      enabled: true
+      minimum-angle: 35.0
+      attack-window-ms: 120
+      evidence-window-ms: 6000
+      required-events: 3
+      minimum-distinct-targets: 2
+      minimum-pre-aim-error: 18.0
+      maximum-final-error: 4.0
+      minimum-improvement: 15.0
+
+    debug:
+      enabled: false
+
+  aim-b:
+    enabled: true
+    check-name: "Aim-B"
+
+    # Recent camera turns are analysed only when the player attacks a living
+    # target. Several windows must show unusually even angular speed and
+    # direction while converging on that target before an alert is raised.
+    analysis-window-ms: 1200
+    minimum-window-ms: 350
+    minimum-samples: 10
+    minimum-total-rotation: 5.0
+    maximum-angular-speed-cv: 0.28
+    minimum-direction-consistency: 0.94
+    minimum-improvement: 5.0
+    maximum-final-error: 10.0
+    maximum-target-distance: 6.0
+    evidence-window-ms: 10000
+    required-events: 4
+    minimum-distinct-targets: 1
+    minimum-event-interval-ms: 300
+
+    debug:
+      enabled: false
+
+  aim-c:
+    enabled: true
+    check-name: "Aim-C"
+    # PacketEvents pattern analysis: periodic target-relative corrections,
+    # fast direction reversals, and constant-speed turns without a ramp-up.
+    analysis-window-ms: 450
+    minimum-window-ms: 90
+    maximum-window-ms: 480
+    minimum-samples: 8
+    minimum-total-rotation: 2.5
+    maximum-total-rotation: 75.0
+    minimum-start-error: 5.0
+    maximum-final-error: 8.0
+    minimum-improvement: 1.5
+    maximum-target-distance: 7.0
+    minimum-patterns-per-attack: 2
+    evidence-window-ms: 9000
+    required-events: 3
+    minimum-distinct-targets: 2
+    minimum-pattern-evidence-hits: 4
+    minimum-event-interval-ms: 200
+    debug:
+      enabled: false
+
+  inv-hit:
+    enabled: true
+    check-name: "InvHit"
+    alert-cooldown-ms: 1500
+    debug:
+      enabled: false
+
+
+# Independent supervised PvP Aim AI. Only successful player-vs-player melee hits
+# are collected; mob and utility-entity hits are intentionally excluded.
+# Feature schema v2 adds packet timing, angular acceleration and repeated-target
+# tracking data. Legacy v1 samples remain in the data file but are not used.
+aim-ai:
+  enabled: true
+  training:
+    cheat-hits: 60
+    legit-hits: 80
+    maximum-samples-per-class: 2000
+  validation:
+    # Percentage of unique players reserved for holdout evaluation.
+    # The same player can never occur in both training and validation.
+    holdout-percent: 20
+  detection:
+    medium-score: 70
+    high-score: 85
+    medium-evidence: 4
+    high-evidence: 8
+    evidence-window-ms: 10000
+    attack-cancel-ms: 3000
+  alerts:
+    enabled: true
+    cooldown-ms: 5000
+    # Available placeholders: {check}, {player}, {percent}
+    # {percent} is the Aim AI suspicion score from 0 to 100.
+    # Scores <= 40 use low (green); scores >= detection.high-score use high (red).
+    # Values between those thresholds use medium (yellow).
+    format: "&b[CWAC] &8—> &c[AIM-AI] &8| &f{player} &8| {percent}%"
+    colors:
+      low: "&a"
+      medium: "&e"
+      high: "&c"
+  data-file: "aim-ai/training-data.yml"

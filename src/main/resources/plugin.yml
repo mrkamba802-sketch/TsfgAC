@@ -1,0 +1,27 @@
+name: CWguard
+version: ${project.version}
+main: dev.cwguard.CWguardPlugin
+api-version: '1.21'
+author: ClacyWorld
+description: CWguard anti-cheat with movement, combat, and mining-pattern checks
+depend:
+  - packetevents
+
+commands:
+  cwguard:
+    description: CWguard help, Aim AI training, status, alerts, and administration
+    usage: /cwguard [help|reload|start|stop|ai info|train ai|vl|alerts|spawn]
+
+permissions:
+  cwguard.alerts:
+    description: Receive standard CWguard detection alerts
+    default: op
+  cwguard.alerts.ai:
+    description: Receive Aim AI suspicion alerts
+    default: op
+  cwguard.admin:
+    description: Manage CWguard checks and FakeHit test bots
+    default: op
+  cwguard.holo:
+    description: See CWguard violation holograms above players
+    default: op
